@@ -7,7 +7,13 @@ from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
 
 
+class Turn(BaseModel):
+    question: str = Field(max_length=600)
+    answer: str = Field(max_length=1600)
+
+
 class Query(BaseModel):
+    history: list[Turn] = Field(default_factory=list, max_length=4)
     q: str = Field(min_length=1, max_length=600)
 
 
@@ -241,41 +247,90 @@ def install(app, sql, snapshot, user, admin, db):
         routes = [
             ("brief|recommend|report|overview", "brief"),
             ("highest density|highest crowd density|densest", "density"),
-            ("predict|forecast|next minute", "forecast"),
-            ("alert|incident", "alerts"),
-            ("today|peak|summary|summarize", "daily_peak"),
+            ("predict(?:ion)?|forecasts?|next minute", "forecast"),
+            ("alerts?|incidents?", "alerts"),
+            ("today|peak|summary", "daily_peak"),
             ("highest|busiest|most crowded", "busiest"),
             ("procedure|policy|document|guideline", "documents"),
-            ("camera|status|overcrowd|vehicle|critical|density", "status"),
-            ("people|count|occupancy|how many", "count"),
+            ("cameras?|status|overcrowd(?:ed|ing)?|vehicles?|critical|density", "status"),
+            ("people|count|occupancy|how many (?:persons|visitors|occupants)", "count"),
         ]
         tool = next(
-            (v for pattern, v in routes if re.search(pattern, q)),
-            "status" if scope != zones else "documents",
+            (v for pattern, v in routes if re.search(r"\b(?:" + pattern + r")\b", q)),
+            None,
         )
         if (
-            llm
-            and tool == "documents"
-            and not re.search("procedure|policy|document|guideline", q)
-        ):
-            choice = await asyncio.to_thread(
-                ollama,
-                "generate",
-                model=llm,
-                stream=False,
-                format={"type": "string", "enum": list(tools)},
-                options={"temperature": 0, "num_predict": 32, "num_ctx": 2048},
-                prompt="Choose one read-only tool from "
-                + str(list(tools))
-                + " for: "
-                + q,
+            re.search(
+                r"\b(explain|define|summarize this|write|translate|who is|what is the capital|how many (?!people|persons|occupants|visitors|cameras|alerts))",
+                q,
             )
-            try:
-                selected = json.loads(choice["response"])
-            except (ValueError, KeyError):
-                selected = "documents"
-            if isinstance(selected, str) and selected in tools:
-                tool = selected
+            and scope == zones
+        ):
+            tool = None
+        elif re.search(r"\b(procedure|policy|document|guideline|manual)", q):
+            tool = "documents"
+        elif re.match(
+            r"(what is (a |an )?|explain |define |how does |what are )", q
+        ) and not re.search(
+            r"\b(my|our|current|today|now|here|live|busiest|highest)\b", q
+        ):
+            tool = None
+        elif not tool and (
+            scope != zones
+            or re.search(
+                r"\b(crowd|cameras?|zones?|building|facility|site|visitors|alerts?|occupants|inside|parking|overcrowded)\b",
+                q,
+            )
+        ):
+            tool = "status"
+        math_match = re.fullmatch(
+            r"(?:what is |calculate )?(-?\d{1,12}(?:\.\d+)?)\s*([+*/x×-])\s*(-?\d{1,12}(?:\.\d+)?)\??",
+            q.strip(),
+        )
+        if math_match:
+            from decimal import Decimal
+            import operator
+
+            a, op, b = math_match.groups()
+            if op == "/" and not Decimal(b):
+                return dict(answer="Division by zero is undefined.", tool="calculator")
+            value = {"+": operator.add, "-": operator.sub, "/": operator.truediv}.get(
+                op, operator.mul
+            )(Decimal(a), Decimal(b))
+            return dict(answer=format(value, "f"), tool="calculator")
+        if not tool and any(
+            set(tokens(q)) & set(tokens(d["chunk"]))
+            for d in sql("select chunk from documents")
+        ):
+            tool = "documents"
+        if not tool:
+            if not llm:
+                return dict(answer=retrieve(q), tool="documents")
+            messages = [
+                dict(
+                    role="system",
+                    content="You are NEXUS, a helpful local assistant for general knowledge, reasoning, coding and study. Reply in the user's language, clearly and concisely. You have no web access or live facility data in this mode. Never invent current readings or events. For live readings suggest asking for a facility brief. Say when uncertain.",
+                )
+            ]
+            for turn in query.history:
+                messages.extend(
+                    [
+                        dict(role="user", content=turn.question),
+                        dict(role="assistant", content=turn.answer),
+                    ]
+                )
+            messages.append(dict(role="user", content=query.q))
+            result = await asyncio.to_thread(
+                ollama,
+                "chat",
+                model=llm,
+                messages=messages,
+                stream=False,
+                options={"num_predict": 512, "num_ctx": 4096, "temperature": 0.3},
+            )
+            return dict(
+                answer=result["message"]["content"], tool="general", generated=True
+            )
         answer = await asyncio.to_thread(tools[tool])
         if llm and tool == "documents" and answer.startswith("["):
             generated = await asyncio.to_thread(
@@ -312,3 +367,4 @@ def install(app, sql, snapshot, user, admin, db):
                 and (tool == "brief" or (tool == "documents" and "Sources" in answer))
             ),
         )
+

@@ -19,11 +19,11 @@ Use Docker Compose v2. In PowerShell create a private configuration once, then r
 
 ~~~powershell
 if (!(Test-Path .env.localstack)) {
-  @("NEXUS_DB_PASSWORD=$([guid]::NewGuid().ToString('N'))","NEXUS_LLM=qwen2.5:0.5b","NEXUS_EMBED=all-minilm") | Set-Content -Encoding ascii .env.localstack
+  @("NEXUS_DB_PASSWORD=$([guid]::NewGuid().ToString('N'))","NEXUS_LLM=qwen2.5:1.5b","NEXUS_EMBED=all-minilm") | Set-Content -Encoding ascii .env.localstack
 }
 docker compose -p nexuslocal --env-file .env.localstack --profile ai up -d ai db
 docker exec nexuslocal-ai-1 ollama pull all-minilm
-docker exec nexuslocal-ai-1 ollama pull qwen2.5:0.5b
+docker exec nexuslocal-ai-1 ollama pull qwen2.5:1.5b
 docker compose -p nexuslocal --env-file .env.localstack up -d --build app
 ~~~
 
@@ -47,3 +47,4 @@ stack_test.py and stack_browser_test.py target the isolated nexusverify Compose 
 Keep the single worker bound to loopback. External hosting requires TLS, HTTPS=1, NEXUS_HOSTS, private database and model networks, access controls, backup and capacity testing. DATABASE_URL accepts PostgreSQL URLs. No cloud deployment is enabled.
 
 Model from [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0). Test image from [Ultralytics](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/assets/bus.jpg).
+

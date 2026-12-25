@@ -103,6 +103,11 @@ def head_model():
     return ort.InferenceSession("head5.onnx", opt, providers=["CPUExecutionProvider"])
 
 
+@lru_cache
+def shadow_curve():
+    return np.uint8(255 * (np.arange(256) / 255) ** 0.64)
+
+
 def crowd_heads(frame):
     net = head_model()
     h, w = frame.shape[:2]
@@ -116,8 +121,14 @@ def crowd_heads(frame):
         ):
             windows.append((x, y, min(edge, w), min(edge, h)))
     boxes = []
-    for x, y, a, b in windows:
-        crop = cv2.resize(frame[y : y + b, x : x + a], (640, 640))
+    coarse = len(windows)
+    for index, (x, y, a, b) in enumerate(windows):
+        if index >= coarse:
+            patch = frame[y : y + b, x : x + a]
+            # Lift shadows while retaining saturated stage lighting.
+            crop = cv2.resize(cv2.LUT(patch, shadow_curve()), (640, 640))
+        else:
+            crop = cv2.resize(frame[y : y + b, x : x + a], (640, 640))
         tensor = crop[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255
         p = net.run(None, {net.get_inputs()[0].name: tensor})[0][0]
         p = p[p[:, 4] * p[:, 5] > 0.24].copy()
@@ -125,6 +136,17 @@ def crowd_heads(frame):
         p[:, :4] *= np.array([a, b, a, b]) / 640
         p[:, :2] += [x, y]
         boxes.extend(p)
+        if index == coarse - 1 and len(boxes) >= 6:
+            # Spend the extra passes on the bands with the most head candidates.
+            candidates = np.array(boxes)
+            cy = candidates[:, 1] + candidates[:, 3] / 2
+            size = min(h, w, max(192, int(max(h, w) * 0.29)))
+            for left in np.linspace(0, w - size, int(np.ceil(w / size)), dtype=int):
+                inside = candidates[:, 0] + candidates[:, 2] / 2 - left
+                points = cy[(inside >= 0) & (inside < size)]
+                if len(points) >= 3:
+                    top = int(np.clip(np.median(points) - size * 0.47, 0, h - size))
+                    windows.append((left, top, size, size))
     if not boxes:
         return []
     p = np.array(boxes)
@@ -148,6 +170,24 @@ def crowd_heads(frame):
     return result
 
 
+def same_head(first, second):
+    x, y, r, b = first
+    a, d, c, e = second
+    overlap = (min(r, c) - max(x, a)) * (min(b, e) - max(y, d))
+    if min(r, c) <= max(x, a) or min(b, e) <= max(y, d):
+        return False
+    area = (r - x) * (b - y)
+    other = (c - a) * (e - d)
+    return (
+        overlap > 0.73 * min(area, other)
+        or overlap > 0.40 * (area + other - overlap)
+        or (
+            abs(x + r - a - c) < 0.72 * max(r - x, c - a)
+            and abs(y + b - d - e) < 0.72 * max(b - y, e - d)
+        )
+    )
+
+
 def detect(frame):
     bodies = body_detect(frame)
     if max(frame.shape[:2]) < 1000:
@@ -155,11 +195,7 @@ def detect(frame):
     heads = []
     for head in crowd_heads(frame):
         x, y, r, b = head["box"]
-        if any(
-            abs(x + r - a - c) < 0.78 * max(r - x, c - a)
-            and abs(y + b - d - e) < 0.78 * max(b - y, e - d)
-            for a, d, c, e in (item["box"] for item in heads)
-        ):
+        if any(same_head(head["box"], item["box"]) for item in heads):
             continue
         heads.append(head)
     # Avoid mixing head and body tracks for the same audience.

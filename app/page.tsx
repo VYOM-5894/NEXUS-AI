@@ -134,7 +134,10 @@ export default function Home() {
     [error, warn] = useState(""),
     [online, link] = useState(false),
     [users, list] = useState<User[]>([]),
-    [answer, reply] = useState(""),
+    [messages, reply] = useState<
+      { question: string; answer: string; tool: string }[]
+    >([]),
+    [busy, setBusy] = useState(false),
     [building, setBuilding] = useState(""),
     [floor, setFloor] = useState(""),
     [hours, period] = useState(0),
@@ -175,7 +178,7 @@ export default function Home() {
           t = window.setTimeout(async () => {
             try {
               if (!(await api("me")) && !quit) {
-                reply("");
+                reply([]);
                 edit(null);
                 list([]);
                 pick("");
@@ -214,11 +217,6 @@ export default function Home() {
       await fn();
     } catch (e) {
       warn(String(e));
-      reply((current) =>
-        current === "Checking facility data…"
-          ? "Unable to retrieve an answer."
-          : current,
-      );
     }
   }
   const logo = (
@@ -252,6 +250,35 @@ export default function Home() {
   if (!user && !preview)
     return (
       <main className="login">
+        <div className="hero">
+          <small>01 / SPATIAL INTELLIGENCE</small>
+          <h1>
+            NEXUS<span>3D</span>
+          </h1>
+          <svg viewBox="0 0 540 340" aria-hidden="true">
+            {Array.from({ length: 13 }, (_, i) => (
+              <g key={i} transform={"translate(0 " + i * 11 + ")"}>
+                <path
+                  d="M35 98 270 5 505 98 270 191Z"
+                  stroke="#86c9ed"
+                  fill="#0b2133"
+                  fillOpacity=".53"
+                />
+                {Array.from({ length: 12 }, (_, j) => (
+                  <path
+                    key={j}
+                    d={
+                      "M" + (35 + j * 19.6) + " " + (98 - j * 7.75) + "l235 93"
+                    }
+                    stroke="#a2eaff"
+                    opacity=".18"
+                  />
+                ))}
+              </g>
+            ))}
+          </svg>
+          <p>Real-time crowd monitoring and digital twins</p>
+        </div>
         <section>
           {logo}
           <h1>{register ? "Create account" : "Operations console"}</h1>
@@ -447,7 +474,7 @@ export default function Home() {
               loadArchive(null);
               update(empty);
               link(false);
-              reply("");
+              reply([]);
               edit(null);
               pick("");
               list([]);
@@ -661,38 +688,105 @@ export default function Home() {
         )}
         {tab === 4 && incidents}
         {tab === 5 && (
-          <section>
-            <h2>Ask NEXUS</h2>
-            <p>
-              Ask for a daily brief, occupancy, camera health, forecasts or
-              procedures.
-            </p>
+          <section className="chat">
+            <div className="row">
+              <h2>NEXUS AI</h2>
+              <button disabled={busy} onClick={() => reply([])}>
+                Clear chat
+              </button>
+            </div>
+            {!messages.length && (
+              <div className="intro">
+                <span>✳</span>
+                <h2>What would you like to know?</h2>
+                <p>
+                  {preview
+                    ? "Simulation shows a sample facility summary. Sign in for general questions."
+                    : "Ask about the facility, learn a concept, or work through a problem."}
+                </p>
+              </div>
+            )}
+            {messages.map((m, i) => (
+              <div className="exchange" key={i}>
+                <div>{m.question}</div>
+                <small>NEXUS / {m.tool.replaceAll("_", " ")}</small>
+                <p className="answer">{m.answer}</p>
+              </div>
+            ))}
+            {busy && <p role="status">Thinking…</p>}
             <form
+              id="ask"
               onSubmit={(e) => {
                 e.preventDefault();
-                const q = String(new FormData(e.currentTarget).get("q"));
-                reply("Checking facility data…");
-                act(async () =>
-                  reply(
-                    preview
-                      ? "Simulation · " +
-                          total +
-                          " people across " +
-                          active.length +
-                          " cameras. Busiest zone: " +
-                          top?.name +
-                          ". " +
-                          alerts.length +
-                          " open alerts."
-                      : (await api("ask", { q })).answer,
-                  ),
-                );
+                if (busy) return;
+                const form = e.currentTarget;
+                const question = String(new FormData(form).get("q")).trim();
+                if (!question) return;
+                setBusy(true);
+                act(async () => {
+                  try {
+                    const result = preview
+                      ? {
+                          answer:
+                            "Simulation · " +
+                            total +
+                            " people across " +
+                            active.length +
+                            " cameras. Busiest zone: " +
+                            top?.name +
+                            ". " +
+                            alerts.length +
+                            " open alerts.",
+                          tool: "demo",
+                        }
+                      : await api("ask", {
+                          q: question,
+                          history: messages
+                            .slice(-4)
+                            .map((m) => ({
+                              question: m.question,
+                              answer: m.answer.slice(0, 1600),
+                            })),
+                        });
+                    reply((prev) => [...prev, { question, ...result }]);
+                    form.reset();
+                  } finally {
+                    setBusy(false);
+                  }
+                });
               }}
             >
-              <input name="q" placeholder="Which zone is busiest?" required />
-              <button className="primary">Ask</button>
+              <input
+                name="q"
+                maxLength={600}
+                placeholder="Ask NEXUS anything…"
+                required
+                autoComplete="off"
+              />
+              <button disabled={busy} className="primary">
+                Ask
+              </button>
             </form>
-            <p className="answer">{answer}</p>
+            <div className="prompts">
+              {[
+                "Daily brief",
+                "Which zone is busiest?",
+                "Explain computer vision",
+              ].map((t) => (
+                <button
+                  key={t}
+                  disabled={busy}
+                  onClick={() => {
+                    const form =
+                      document.querySelector<HTMLFormElement>("#ask")!;
+                    form.querySelector("input")!.value = t;
+                    form.requestSubmit();
+                  }}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
           </section>
         )}
         {tab === 6 && admin && (
