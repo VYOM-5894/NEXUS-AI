@@ -225,7 +225,10 @@ async def camera(z):
                 ok, img = await read_frame(cap)
                 if not ok:
                     break
-                img = cv2.resize(img, (800, int(800 * img.shape[0] / img.shape[1])))
+                if max(img.shape) > 1600:
+                    img = cv2.resize(
+                        img, None, fx=1600 / max(img.shape), fy=1600 / max(img.shape)
+                    )
                 items = await asyncio.to_thread(detect, img)
                 if z not in zones():
                     return

@@ -27,9 +27,10 @@ def install(app, user, zones, writers, read_frame, record, event, live):
                 index += 1
                 if (index - 1) % max(1, round(fps / 5)):
                     continue
-                img = cv2.resize(
-                    img, (800, max(1, int(800 * img.shape[0] / img.shape[1])))
-                )
+                if max(img.shape) > 1600:
+                    img = cv2.resize(
+                        img, None, fx=1600 / max(img.shape), fy=1600 / max(img.shape)
+                    )
                 detections = await asyncio.to_thread(detect, img)
                 if z not in zones():
                     return

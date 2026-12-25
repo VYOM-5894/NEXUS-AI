@@ -12,7 +12,7 @@ def model():
     )
 
 
-def detect(frame):
+def body_detect(frame):
     net = model()
     inp = net.get_inputs()[0]
     side = inp.shape[-1]
@@ -94,3 +94,75 @@ class Tracker:
             else:
                 self.active[k] = (kind, pos, age + 1)
         return items
+
+
+@lru_cache
+def head_model():
+    opt = ort.SessionOptions()
+    opt.intra_op_num_threads = 3
+    return ort.InferenceSession("head5.onnx", opt, providers=["CPUExecutionProvider"])
+
+
+def crowd_heads(frame):
+    net = head_model()
+    h, w = frame.shape[:2]
+    edge = int(max(h, w) * 0.46)
+    windows = [(0, 0, w, h)]
+    for y in np.linspace(
+        0, max(0, h - edge), max(1, int(np.ceil(h / edge))), dtype=int
+    ):
+        for x in np.linspace(
+            0, max(0, w - edge), max(1, int(np.ceil(w / edge))), dtype=int
+        ):
+            windows.append((x, y, min(edge, w), min(edge, h)))
+    boxes = []
+    for x, y, a, b in windows:
+        crop = cv2.resize(frame[y : y + b, x : x + a], (640, 640))
+        tensor = crop[:, :, ::-1].transpose(2, 0, 1)[None].astype(np.float32) / 255
+        p = net.run(None, {net.get_inputs()[0].name: tensor})[0][0]
+        p = p[p[:, 4] * p[:, 5] > 0.24].copy()
+        p[:, :2] -= p[:, 2:4] / 2
+        p[:, :4] *= np.array([a, b, a, b]) / 640
+        p[:, :2] += [x, y]
+        boxes.extend(p)
+    if not boxes:
+        return []
+    p = np.array(boxes)
+    scores = p[:, 4] * p[:, 5]
+    result = []
+    for i in cv2.dnn.NMSBoxes(p[:, :4].tolist(), scores.tolist(), 0.24, 0.4):
+        x, y, a, b = map(float, p[i, :4])
+        result.append(
+            dict(
+                kind="person",
+                head=True,
+                box=[
+                    max(0, x / w),
+                    max(0, y / h),
+                    min(1, (x + a) / w),
+                    min(1, (y + b) / h),
+                ],
+                confidence=round(float(scores[i]), 2),
+            )
+        )
+    return result
+
+
+def detect(frame):
+    bodies = body_detect(frame)
+    if max(frame.shape[:2]) < 1000:
+        return bodies
+    heads = []
+    for head in crowd_heads(frame):
+        x, y, r, b = head["box"]
+        if any(
+            abs(x + r - a - c) < 0.78 * max(r - x, c - a)
+            and abs(y + b - d - e) < 0.78 * max(b - y, e - d)
+            for a, d, c, e in (item["box"] for item in heads)
+        ):
+            continue
+        heads.append(head)
+    # Avoid mixing head and body tracks for the same audience.
+    if len(heads) < max(6, sum(d["kind"] == "person" for d in bodies)):
+        return bodies
+    return heads + [d for d in bodies if d["kind"] != "person"]

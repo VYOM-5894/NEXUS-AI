@@ -41,7 +41,7 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
     img.onload = () => {
       const el = canvas.current;
       if (el) {
-        el.height = (800 * img.height) / img.width;
+        el.height = (el.width * img.height) / img.width;
         overlay(el, img, z.items);
       }
     };
@@ -83,14 +83,18 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
       await video.play();
       if (cancelled) return;
       const el = canvas.current!;
-      el.height = raw.height = Math.round(
-        (800 * video.videoHeight) / video.videoWidth,
+      el.width = raw.width = Math.round(
+        video.videoWidth *
+          Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight)),
       );
-      raw.width = 800;
+      el.height = raw.height = Math.round(
+        (raw.width * video.videoHeight) / video.videoWidth,
+      );
+
       ws = socket(z.id);
       function send() {
         if (cancelled) return;
-        raw.getContext("2d")!.drawImage(video, 0, 0, 800, raw.height);
+        raw.getContext("2d")!.drawImage(video, 0, 0, raw.width, raw.height);
         raw.toBlob(
           (blob) => {
             if (blob && ws?.readyState === 1) ws.send(blob);
