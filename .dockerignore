@@ -1,0 +1,13 @@
+.venv
+.git
+.next
+out
+node_modules
+.env*
+*.db*
+*.onnx
+*.log
+*.jpg
+*.webm
+*.mp4
+__pycache__
