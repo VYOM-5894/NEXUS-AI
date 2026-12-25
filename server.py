@@ -1,3 +1,4 @@
+import logging, csv, io, datetime
 import os, asyncio, secrets, hashlib, time, math, json, base64
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, HTTPException, Depends
@@ -43,7 +44,7 @@ def event(z, reason):
         key=secrets.token_hex(6),
         stamp=int(time.time()),
         reason=reason,
-        **z
+        **z,
     )
 
 
@@ -128,6 +129,16 @@ def snapshot():
     )
 
 
+async def read_frame(cap):
+    # Let OpenCV complete the pending read before releasing its capture handle.
+    pending = asyncio.create_task(asyncio.to_thread(cap.read))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        await pending
+        raise
+
+
 async def camera(z):
     while True:
         cap = None
@@ -145,15 +156,15 @@ async def camera(z):
             )
             tracker = Tracker()
             while cap.isOpened():
-                ok, img = await asyncio.to_thread(cap.read)
+                ok, img = await read_frame(cap)
                 if not ok:
                     break
                 img = cv2.resize(img, (800, int(800 * img.shape[0] / img.shape[1])))
                 items = await asyncio.to_thread(detect, img)
                 record(z, img, tracker.update(items), tracker)
                 await asyncio.sleep(0.05)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("Stream %s failed (%s)", z["id"], type(exc).__name__)
         finally:
             if cap is not None:
                 cap.release()
@@ -166,6 +177,9 @@ async def lifespan(app):
 
     async def watch():
         while True:
+            for sid, (_, expiry) in list(sessions.items()):
+                if expiry < time.time():
+                    sessions.pop(sid, None)
             wanted = {z["id"]: z for z in zones() if z["source"] in streams}
             for k, (z, task) in list(jobs.items()):
                 if z != wanted.get(k):
@@ -315,7 +329,7 @@ async def save(z: Zone, id: str = "", u=Depends(admin)):
         sql(
             "update zones set name=:name,warn=:warn,danger=:danger,source=:source where id=:id",
             id=id,
-            **z.model_dump()
+            **z.model_dump(),
         )
         live.pop(id, None)
     else:
@@ -323,7 +337,7 @@ async def save(z: Zone, id: str = "", u=Depends(admin)):
         sql(
             "insert into zones values (:id,:name,:warn,:danger,:source)",
             id=id,
-            **z.model_dump()
+            **z.model_dump(),
         )
     return id
 
@@ -346,6 +360,38 @@ async def frame(id: str, u=Depends(user)):
     return Response(live[id]["frame"], media_type="image/jpeg")
 
 
+@app.get("/api/report")
+def report(days: int = 1, u=Depends(user)):
+    if days not in [1, 7, 30]:
+        raise HTTPException(400)
+    data = sql(
+        """select zone,name,stamp,people,vehicles from samples
+    left join zones on zone=zones.id where stamp>=:start order by stamp""",
+        start=int(time.time()) - days * 86400,
+    )
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(["camera", "zone", "utc", "people", "vehicles"])
+    for h in data:
+        name = h["name"] or "(removed)"
+        if name.lstrip().startswith(("=", "-", "+", "@")):
+            name = "'" + name
+        writer.writerow(
+            [
+                h["zone"],
+                name,
+                datetime.datetime.fromtimestamp(h["stamp"], datetime.UTC).isoformat(),
+                h["people"],
+                h["vehicles"],
+            ]
+        )
+    return Response(
+        out.getvalue(),
+        media_type="text/csv",
+        headers={"Content-Disposition": f"attachment; filename=nexus-{days}d.csv"},
+    )
+
+
 writers = set()
 
 
@@ -354,14 +400,15 @@ async def socket(ws: WebSocket, key: str):
     if not origin(ws) or not identity(ws) or key in writers:
         await ws.close()
         return
-    await ws.accept()
+    if key != "state":
+        writers.add(key)
     try:
+        await ws.accept()
         if key == "state":
             while identity(ws):
                 await ws.send_json(snapshot())
                 await asyncio.sleep(1)
         else:
-            writers.add(key)
             tracker = Tracker()
             while True:
                 buf = await asyncio.wait_for(ws.receive_bytes(), 30)
@@ -377,6 +424,8 @@ async def socket(ws: WebSocket, key: str):
                 if img is None or max(img.shape) > 1920:
                     break
                 items = await asyncio.to_thread(detect, img)
+                if z not in zones() or not identity(ws):
+                    break
                 record(z, img, tracker.update(items), tracker)
                 await ws.send_json(items)
     except (WebSocketDisconnect, TimeoutError, OSError):
@@ -389,5 +438,7 @@ async def socket(ws: WebSocket, key: str):
             pass
 
 
-app.mount("/", StaticFiles(directory="out", html=True, check_dir=False))
+import assistant_api
 
+assistant_api.install(app, sql, snapshot, user, admin)
+app.mount("/", StaticFiles(directory="out", html=True, check_dir=False))

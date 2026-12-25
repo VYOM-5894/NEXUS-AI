@@ -36,6 +36,18 @@ def run():
                 assert sum(s["zones"][0]["heat"]) >= 3
                 assert len(s["events"]) == 1
                 assert c.post("/api/ack?id=" + s["events"][0]["id"]).is_success
+        assert c.post(
+            "/api/docs",
+            json={
+                "title": "Facility procedure",
+                "body": "Store umbrellas in the blue locker.",
+            },
+        ).is_success
+        assert (
+            "blue locker"
+            in c.post("/api/ask", json={"q": "where are umbrellas?"}).json()["answer"]
+        )
+        assert "Lobby" in c.get("/api/report?days=7").text
         assert c.post("/api/role?name=other&role=operator").is_success
         c.post("/api/logout")
         assert c.post(
