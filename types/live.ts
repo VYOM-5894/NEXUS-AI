@@ -8,6 +8,11 @@ export type Zone = {
   id: string;
   name: string;
   source: string;
+  building: string;
+  floor: number;
+  area: number;
+  density: number | null;
+  projected: string | null;
   warn: number;
   danger: number;
   state: string;
@@ -20,6 +25,7 @@ export type Zone = {
   exits: number;
   forecast: number | null;
   stamp?: number;
+  recording?: boolean;
 };
 export type Data = {
   zones: Zone[];
@@ -29,6 +35,8 @@ export type Data = {
     id: string;
     stamp: number;
     acknowledged: number;
+    zone: string;
+    severity: string;
   }[];
   sources: string[];
 };
@@ -67,6 +75,11 @@ export function demo(now: number): Data {
         people,
         vehicles,
         source: "Simulation",
+        building: i % 2 ? "West" : "East",
+        floor: i > 1 ? 1 : 0,
+        area: 200,
+        density: people / 200,
+        projected: null,
         warn: 100,
         danger: 200,
         state: people > 200 ? "Critical" : people > 100 ? "High" : "Normal",
@@ -94,6 +107,8 @@ export function demo(now: number): Data {
       name: zones[i].name,
       reason: zones[i].state + " density",
       acknowledged: 0,
+      zone: zones[i].id,
+      severity: zones[i].state,
       stamp: Math.floor(now / 600) * 600 - 40 * i,
     })),
   };

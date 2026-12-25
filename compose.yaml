@@ -14,10 +14,33 @@ services:
     build: .
     environment:
       DATABASE_URL: postgresql+psycopg://postgres:${NEXUS_DB_PASSWORD}@db/nexus
+      OLLAMA_HOST: http://ai:11434
+      NEXUS_EMBED: ${NEXUS_EMBED:-}
+      NEXUS_LLM: ${NEXUS_LLM:-}
+      NEXUS_RETENTION_DAYS: ${NEXUS_RETENTION_DAYS:-0}
+      NEXUS_HOSTS: ${NEXUS_HOSTS:-localhost,127.0.0.1}
+      HTTPS: ${HTTPS:-0}
+      NEXUS_STREAMS: ${NEXUS_STREAMS:-}
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${NEXUS_PORT:-8000}:8000"
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD","python","-c","import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health')"]
+      interval: 10s
+      retries: 12
+  ai:
+    profiles: ["ai"]
+    image: ollama/ollama:latest
+    volumes:
+      - models:/root/.ollama
+  relay:
+    profiles: ["test"]
+    image: bluenviron/mediamtx:latest-ffmpeg
+    volumes:
+      - ./test-bus.jpg:/test.jpg:ro
 volumes:
   nexusdb:
+  models:
+    name: ${NEXUS_MODELS_VOLUME:-nexus3d_models}

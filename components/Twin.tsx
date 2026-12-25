@@ -79,8 +79,26 @@ export default function Twin({
   pick: (x: string) => void;
 }) {
   const [reset, set] = useState(0);
-  const cols = Math.ceil(Math.sqrt(zones.length)),
-    rows = Math.ceil(zones.length / cols);
+  const buildings = Array.from(new Set(zones.map((z) => z.building)));
+  const layout = buildings.map((name) => {
+    const rooms = zones.filter((z) => z.building === name);
+    const floors = Array.from(new Set(rooms.map((x) => x.floor))).sort(
+      (a, b) => a - b,
+    );
+    return {
+      rooms,
+      floors,
+      width: Math.max(
+        ...floors.map((f) => rooms.filter((z) => z.floor === f).length),
+      ),
+    };
+  });
+  const cols = Math.max(
+    1,
+    buildings.length,
+    ...layout.map((b) => Math.max(b.width, b.floors.length * 0.65)),
+  );
+  const rows = buildings.length;
   return (
     <div className="twin">
       <Canvas
@@ -92,22 +110,32 @@ export default function Twin({
         <directionalLight position={[-5, 9, 3]} intensity={2} />
         <gridHelper args={[64, 64, "#214058", "#14293c"]} />
         <Navigation />
-        {zones.map((z, i) => {
+        {zones.map((z) => {
+          const b = buildings.indexOf(z.building),
+            group = layout[b];
+          const i = group.rooms.filter((x) => x.floor === z.floor).indexOf(z);
+          const y = group.floors.indexOf(z.floor) * 2.4;
           const active = z.id === selected,
             c = color[z.state];
           return (
             <group
               key={z.id}
               position={[
-                ((i % cols) - (cols - 1) / 2) * 6.6,
-                0,
-                (Math.floor(i / cols) - (rows - 1) / 2) * 5.2,
+                (i - (group.width - 1) / 2) * 6.15,
+                y,
+                (b - (rows - 1) / 2) * 5.4,
               ]}
               onClick={(e) => {
                 e.stopPropagation();
                 pick(z.id);
               }}
             >
+              {[-1, 1].map((s) => (
+                <mesh key={"pillar" + s} position={[s * 2.88, 1.16, -2.1]}>
+                  <boxGeometry args={[0.105, 2.32, 0.105]} />
+                  <meshStandardMaterial color="#50667e" />
+                </mesh>
+              ))}
               <mesh position={[0, 0.04, 0]}>
                 <boxGeometry args={[6, 0.15, 4.45]} />
                 <meshStandardMaterial color={active ? "#25415c" : "#182b41"} />

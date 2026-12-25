@@ -39,6 +39,13 @@ with sync_playwright() as p:
         page.locator("[name=" + name + "]").fill(v)
 
     try:
+        click("Explore simulation →")
+        page.locator(".twin canvas").wait_for()
+        page.wait_for_timeout(1300)
+        if os.getenv("NEXUS_SCREENSHOTS"):
+            Path("docs").mkdir(exist_ok=True)
+            page.screenshot(path="docs/overview.png", full_page=True)
+        click("Exit")
         click("Create account")
         fill("name", "tester")
         fill("password", "test-only-password")
@@ -48,17 +55,66 @@ with sync_playwright() as p:
         fill("warn", "1")
         fill("danger", "2")
         click("Save camera")
-        page.locator("input[type=file]").set_input_files(clip)
+        page.locator("input[accept='video/*']").set_input_files(clip)
         page.get_by_text("Critical", exact=True).first.wait_for()
         click("Assistant")
         fill("q", "how many people?")
         click("Ask")
         page.get_by_text("3 people across", exact=False).wait_for()
+        click("Analytics")
+        with page.expect_response("**/api/history/*?hours=24") as history:
+            page.get_by_label("History range").select_option("24")
+        assert sum(history.value.json()["heat"]) >= 3
+        with page.expect_download() as download:
+            page.get_by_text("Last 7 days", exact=False).click()
+        assert "Entry" in download.value.path().read_text()
+        click("Alerts")
+        page.get_by_role("button", name="Review", exact=True).first.click()
+        page.get_by_text("Reviewed", exact=True).first.wait_for()
+        click("Settings")
+        page.locator("input[accept='.txt,.md']").set_input_files(
+            {
+                "name": "manual.md",
+                "mimeType": "text/markdown",
+                "buffer": b"Umbrellas belong in the green cabinet.",
+            }
+        )
+        page.wait_for_function("document.querySelector('textarea').value.length>10")
+        click("Index document")
+        page.get_by_text("Document indexed").wait_for()
+        click("Assistant")
+        fill("q", "Where are umbrellas?")
+        click("Ask")
+        page.get_by_text("green cabinet", exact=False).wait_for()
         click("Overview")
         page.locator(".twin canvas").wait_for()
         page.wait_for_timeout(1700)
         page.set_viewport_size({"width": 390, "height": 844})
         assert page.evaluate("document.documentElement.scrollWidth<=390")
+        click("tester")
+        page.get_by_text("Sign in", exact=True).wait_for()
+        fill("name", "tester")
+        fill("password", "test-only-password")
+        click("Sign in")
+        click("Settings")
+        click("Edit")
+        fill("building", "West")
+        fill("floor", "2")
+        click("Save camera")
+        page.get_by_text("West · Floor 2", exact=True).wait_for()
+        page.locator("input[accept='video/webm,video/mp4']").set_input_files(clip)
+        page.get_by_text("Stop recording playback", exact=True).wait_for()
+        click("Overview")
+        page.get_by_text("Critical", exact=True).first.wait_for()
+        click("Cameras")
+        click("Stop recording playback")
+        page.get_by_text("Stop recording playback", exact=True).wait_for(
+            state="detached"
+        )
+        click("Settings")
+        page.once("dialog", lambda d: d.accept())
+        click("Remove")
+        page.get_by_role("button", name="Remove").wait_for(state="detached")
         assert not errors, errors
         print("Browser pipeline passed")
     finally:

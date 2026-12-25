@@ -3,42 +3,20 @@ import { useState, useEffect, FormEvent } from "react";
 import dynamic from "next/dynamic";
 import {
   Box,
-  ChartColumn,
   Video,
   TriangleAlert,
-  Layers,
   Users,
   Activity,
   LogOut,
-  Sparkles,
-  Settings,
-  LayoutDashboard,
 } from "lucide-react";
 import { Zone, Data, demo, color, socket } from "@/types/live";
+import { Navigation, tabs } from "@/components/Navigation";
 import Monitor from "@/components/Monitor";
 const Twin = dynamic(() => import("@/components/Twin"), {
   ssr: false,
   loading: () => <div className="twin">Loading scene…</div>,
 });
 type User = { name: string; role: string };
-const tabs = [
-  "Overview",
-  "Digital twin",
-  "Cameras",
-  "Analytics",
-  "Alerts",
-  "Assistant",
-  "Settings",
-];
-const icons = [
-  LayoutDashboard,
-  Layers,
-  Video,
-  ChartColumn,
-  TriangleAlert,
-  Sparkles,
-  Settings,
-];
 const empty: Data = { zones: [], events: [], sources: ["Browser"] };
 async function api(
   path: string,
@@ -51,7 +29,9 @@ async function api(
     body: body ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
-    const err = await res.json();
+    const err = await res
+      .json()
+      .catch(() => ({ detail: "Service unavailable. Please retry." }));
     throw Error(
       typeof err.detail === "string"
         ? err.detail
@@ -155,6 +135,16 @@ export default function Home() {
     [online, link] = useState(false),
     [users, list] = useState<User[]>([]),
     [answer, reply] = useState(""),
+    [building, setBuilding] = useState(""),
+    [floor, setFloor] = useState(""),
+    [hours, period] = useState(0),
+    [archive, loadArchive] = useState<{
+      key: string;
+      peakHour: number | null;
+      utilization: number | null;
+      heat: number[];
+      hist: Zone["hist"];
+    } | null>(null),
     [editing, edit] = useState<Zone | null>(null);
   useEffect(() => {
     api("me")
@@ -191,6 +181,10 @@ export default function Home() {
                 pick("");
                 link(false);
                 setUser(null);
+                period(0);
+                loadArchive(null);
+                setBuilding("");
+                setFloor("");
                 update(empty);
                 return;
               }
@@ -220,6 +214,11 @@ export default function Home() {
       await fn();
     } catch (e) {
       warn(String(e));
+      reply((current) =>
+        current === "Checking facility data…"
+          ? "Unable to retrieve an answer."
+          : current,
+      );
     }
   }
   const logo = (
@@ -227,6 +226,29 @@ export default function Home() {
       <Box size={29} /> NEXUS <b>3D</b>
     </strong>
   );
+  const buildings = Array.from(new Set(data.zones.map((x) => x.building)));
+  const site = buildings.includes(building) ? building : "";
+  const rooms = data.zones.filter((x) => !site || x.building === site);
+  const floors = Array.from(new Set(rooms.map((x) => String(x.floor)))).sort(
+    (a, b) => Number(a) - Number(b),
+  );
+  const level = floors.includes(floor) ? floor : "";
+  const zones = rooms.filter((x) => !level || String(x.floor) === level);
+  const key = (zones.find((x) => x.id === id) ?? zones[0])?.id;
+  useEffect(() => {
+    if (!key || !hours || preview || tab !== 3) return;
+    let cancelled = false;
+    api("history/" + key + "?hours=" + hours)
+      .then((x) => {
+        if (!cancelled) loadArchive({ ...x, key: key + "-" + hours });
+      })
+      .catch((e) => {
+        if (!cancelled) warn(String(e));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [key, hours, preview, tab]);
   if (!user && !preview)
     return (
       <main className="login">
@@ -293,12 +315,20 @@ export default function Home() {
         </section>
       </main>
     );
-  const { zones, events } = data,
+  const events =
+      site || level
+        ? data.events.filter((a) => zones.some((x) => x.id === a.zone))
+        : data.events,
     z = zones.find((x) => x.id === id) ?? zones[0],
     active = zones.filter((x) => x.state !== "Offline"),
     total = active.reduce((a, x) => a + x.people, 0),
     top = active.slice().sort((a, b) => b.people - a.people)[0],
     alerts = events.filter((x) => !x.acknowledged);
+  const chart = !hours
+    ? z
+    : archive?.key === key + "-" + hours
+      ? { ...z, ...archive }
+      : { ...z, hist: [], heat: Array(96).fill(0) };
   function save(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = e.currentTarget,
@@ -313,6 +343,8 @@ export default function Home() {
       );
       edit(null);
       form.reset();
+      setBuilding("");
+      setFloor("");
       go(2);
     });
   }
@@ -330,7 +362,10 @@ export default function Home() {
         >
           <Video size={18} />
           <span>
-            {x.name}
+            {x.name}{" "}
+            <small>
+              {x.building} · Floor {x.floor}
+            </small>
             <small style={{ color: color[x.state] }}>{x.state}</small>
           </span>
           <b>{x.state === "Offline" ? "—" : x.people}</b>
@@ -365,12 +400,13 @@ export default function Home() {
         <article key={a.id}>
           <TriangleAlert
             size={17}
-            color={a.reason.includes("Critical") ? "#ff737c" : "#ffbd66"}
+            color={a.severity === "Critical" ? "#ff737c" : "#ffbd66"}
           />
           <span>
             {a.name} · {a.reason}
             <small>
-              {new Date(a.stamp * 1000).toLocaleString()} · {a.id}
+              {new Date(a.stamp * 1000).toLocaleString()} · {a.id} · {a.zone} ·{" "}
+              {a.severity}
             </small>
           </span>
           {a.acknowledged ? (
@@ -390,30 +426,25 @@ export default function Home() {
     <>
       <header>
         {logo}
-        <nav>
-          {tabs.map((t, i) => {
-            const Icon = icons[i];
-            return i === 6 && !admin ? null : (
-              <button
-                key={t}
-                onClick={() => {
-                  go(i);
-                  warn("");
-                }}
-                className={tab === i ? "current" : ""}
-              >
-                <Icon size={16} />
-                {t}
-              </button>
-            );
-          })}
-        </nav>
+        <Navigation
+          tab={tab}
+          navigate={(i) => {
+            go(i);
+            warn("");
+          }}
+          open={alerts.length}
+          admin={admin}
+        />
         <button
           onClick={() =>
             act(async () => {
               if (user) await api("logout", {});
               setUser(null);
               show(false);
+              setBuilding("");
+              setFloor("");
+              period(0);
+              loadArchive(null);
               update(empty);
               link(false);
               reply("");
@@ -442,6 +473,44 @@ export default function Home() {
           </span>
         </div>
         {error && <p role="alert">{error}</p>}
+        {tab === 3 && hours > 0 && archive?.key !== key + "-" + hours && (
+          <p role="status">Loading history…</p>
+        )}
+        {data.zones.length > 0 && tab < 5 && (
+          <div className="filters">
+            <label>
+              Building{" "}
+              <select
+                value={site}
+                onChange={(e) => {
+                  setBuilding(e.target.value);
+                  setFloor("");
+                }}
+              >
+                <option value="">All buildings</option>
+                {buildings.map((b) => (
+                  <option key={b}>{b}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Level{" "}
+              <select value={level} onChange={(e) => setFloor(e.target.value)}>
+                <option value="">All floors</option>
+                {floors.map((f) => (
+                  <option key={f} value={f}>
+                    Floor {f}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {z && (
+              <small>
+                {z.name} · {z.area} m² · {z.density ?? "—"} people/m²
+              </small>
+            )}
+          </div>
+        )}
         {tab === 0 && (
           <div className="stats">
             {(
@@ -504,30 +573,44 @@ export default function Home() {
         {z && tab === 3 && (
           <>
             <div className="row">
-              <h2>{z.name} · Latest 180 samples</h2>
+              <h2>
+                {z.name} · {hours ? "Peak per interval" : "Latest 180 samples"}
+              </h2>
               {!preview && (
-                <button onClick={() => location.assign("/api/report?days=7")}>
+                <select
+                  aria-label="History range"
+                  value={hours}
+                  onChange={(e) => period(+e.target.value)}
+                >
+                  <option value="0">Recent</option>
+                  <option value="1">Last hour</option>
+                  <option value="24">Last day</option>
+                  <option value="168">Last week</option>
+                </select>
+              )}
+              {!preview && (
+                <a className="button" href="/api/report?days=7" download>
                   Last 7 days ↓ CSV
-                </button>
+                </a>
               )}
               <button onClick={() => report(data)}>Recent samples ↓ CSV</button>
             </div>
             <div className="grid">
-              <Chart z={z} />
+              <Chart z={chart} />
               {zoneList}
               <section>
                 <h2>Footfall heatmap</h2>
                 <div className="heat">
-                  {z.heat.map((v, i) => (
+                  {chart.heat.map((v, i) => (
                     <div
                       key={i}
                       title={v + " observations"}
                       style={{
                         background:
                           "hsl(" +
-                          (175 - (160 * v) / Math.max(1, ...z.heat)) +
+                          (175 - (160 * v) / Math.max(1, ...chart.heat)) +
                           " 80% 58% / " +
-                          (0.08 + (0.92 * v) / Math.max(1, ...z.heat)) +
+                          (0.08 + (0.92 * v) / Math.max(1, ...chart.heat)) +
                           ")",
                       }}
                     />
@@ -539,6 +622,29 @@ export default function Home() {
               </section>
               <section>
                 <h2>Zone profile</h2>
+                {hours > 0 &&
+                  archive?.key === key + "-" + hours &&
+                  archive.peakHour != null && (
+                    <>
+                      <p>
+                        Highest hourly average ·{" "}
+                        {new Date(archive.peakHour * 1000).toLocaleString()}
+                      </p>
+                      <p>
+                        Mean occupancy · {archive.utilization}% of critical
+                        threshold
+                      </p>
+                    </>
+                  )}
+                <p>
+                  {z.building} · Floor {z.floor} · {z.area} m²
+                </p>
+                {z.projected && (
+                  <p style={{ color: color[z.projected] }}>
+                    Projected in 60 seconds · {z.projected} ({z.forecast}{" "}
+                    people)
+                  </p>
+                )}
                 <p>
                   High above {z.warn} · Critical above {z.danger}
                 </p>
@@ -557,11 +663,15 @@ export default function Home() {
         {tab === 5 && (
           <section>
             <h2>Ask NEXUS</h2>
-            <p>Query counts, camera health, alerts, forecasts or procedures.</p>
+            <p>
+              Ask for a daily brief, occupancy, camera health, forecasts or
+              procedures.
+            </p>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
                 const q = String(new FormData(e.currentTarget).get("q"));
+                reply("Checking facility data…");
                 act(async () =>
                   reply(
                     preview
@@ -591,6 +701,38 @@ export default function Home() {
               <h2>{editing ? "Edit camera" : "Add camera"}</h2>
               <form key={editing?.id ?? "new"} onSubmit={save}>
                 <label>
+                  Building
+                  <input
+                    required
+                    name="building"
+                    maxLength={60}
+                    defaultValue={editing?.building ?? "Main"}
+                  />
+                </label>
+                <label>
+                  Floor
+                  <input
+                    name="floor"
+                    type="number"
+                    min="-20"
+                    max="300"
+                    defaultValue={editing?.floor ?? 0}
+                    required
+                  />
+                </label>
+                <label>
+                  Area (m²)
+                  <input
+                    name="area"
+                    type="number"
+                    min=".01"
+                    step=".01"
+                    defaultValue={editing?.area ?? 100}
+                    required
+                  />
+                </label>
+                <label>
+                  {" "}
                   Location
                   <input
                     name="name"
@@ -686,6 +828,31 @@ export default function Home() {
                 }}
               >
                 <input name="title" required placeholder="Document title" />
+                <label>
+                  Load a text or Markdown file
+                  <input
+                    type="file"
+                    accept=".txt,.md"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0],
+                        form = e.currentTarget.form;
+                      if (f && form)
+                        act(async () => {
+                          if (f.size > 120000)
+                            throw Error("Maximum 30,000 characters");
+                          const text = await f.text();
+                          if (text.length > 30000)
+                            throw Error("Maximum 30,000 characters");
+                          form.querySelector("textarea")!.value = text;
+                          const title =
+                            form.querySelector<HTMLInputElement>(
+                              "input[name=title]",
+                            )!;
+                          if (!title.value) title.value = f.name;
+                        });
+                    }}
+                  />
+                </label>
                 <textarea
                   name="body"
                   required

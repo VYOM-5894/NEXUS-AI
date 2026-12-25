@@ -1,5 +1,9 @@
+import recordings
 import logging, csv, io, datetime
-import os, asyncio, secrets, hashlib, time, math, json, base64
+from collections import deque
+from sqlalchemy import inspect
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+import os, asyncio, secrets, hashlib, time, json
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, HTTPException, Depends
 from fastapi import WebSocketDisconnect
@@ -8,7 +12,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import create_engine, text
 from vision import Tracker, detect, cv2, np
 
-db = create_engine(os.getenv("DATABASE_URL", "sqlite:///nexus.db"))
+url = os.getenv("DATABASE_URL", "sqlite:///nexus.db")
+if url.startswith(("postgres://", "postgresql://")):
+    url = "postgresql+psycopg://" + url.split("://", 1)[1]
+db = create_engine(url, pool_pre_ping=True)
 
 
 def sql(query, **args):
@@ -25,9 +32,37 @@ for schema in [
 ]:
     sql("create table if not exists " + schema)
 sql("create index if not exists history on samples(zone,stamp)")
+# Add columns to existing installations without dropping data.
+for table, columns in {
+    "zones": {
+        "building": "text default 'Main'",
+        "floor": "integer default 0",
+        "area": "real default 100",
+    },
+    "samples": {"entries": "integer default 0", "exits": "integer default 0"},
+}.items():
+    present = {c["name"] for c in inspect(db).get_columns(table)}
+    for col, typ in columns.items():
+        if col not in present:
+            sql(f"alter table {table} add column {col} {typ}")
+sql("create index if not exists incidents on events(acknowledged,stamp)")
+retention = int(os.getenv("NEXUS_RETENTION_DAYS", "0"))
+
+
+def purge():
+    if retention > 0:
+        for table in ("events", "samples"):
+            sql(
+                f"delete from {table} where stamp<:t",
+                t=int(time.time()) - retention * 86400,
+            )
+
+
 sessions = {}
+attempts = {}
+
 live = {}
-streams = json.loads(os.getenv("NEXUS_STREAMS", "{}"))
+streams = json.loads(os.getenv("NEXUS_STREAMS") or "{}")
 
 
 def zones():
@@ -59,16 +94,22 @@ def record(z, frame, items, tracker):
         event(z, state + " density")
     if abs(n - old.get("people", n)) >= max(5, z["warn"] * 0.3):
         event(z, "Occupancy jump")
+    last_motion = old.get("last_motion", 0)
+    if sum(p.get("motion", 0) > 0.09 for p in people) >= 3 and now - last_motion > 30:
+        event(z, "Rapid group movement")
+        last_motion = now
     saved = old.get("saved", 0)
     if now - saved >= 5:
         points = [[(a + c) / 2, d] for a, b, c, d in (p["box"] for p in people)]
         sql(
-            "insert into samples values (:k,:t,:n,:v,:p)",
+            "insert into samples(zone,stamp,people,vehicles,points,entries,exits) values (:k,:t,:n,:v,:p,:en,:ex)",
             k=k,
             t=now,
             n=n,
             v=len(items) - n,
             p=json.dumps(points),
+            en=tracker.entries,
+            ex=tracker.exits,
         )
         saved = now
     live[k] = dict(
@@ -80,6 +121,7 @@ def record(z, frame, items, tracker):
         entries=tracker.entries,
         exits=tracker.exits,
         saved=saved,
+        last_motion=last_motion,
         frame=cv2.imencode(".jpg", frame, [1, 72])[1].tobytes(),
     )
 
@@ -121,10 +163,33 @@ def snapshot():
                     )
                 ),
             )
-        data.append(dict(**z, **metrics, hist=hist, heat=heat, forecast=forecast))
+        data.append(
+            dict(
+                **z,
+                **metrics,
+                hist=hist,
+                recording=k in recordings.jobs,
+                heat=heat,
+                forecast=forecast,
+                projected=level(z, forecast) if forecast is not None else None,
+                density=round(metrics["people"] / z["area"], 3) if row else None,
+            )
+        )
     return dict(
         zones=data,
-        events=sql("select * from events order by acknowledged,stamp desc limit 200"),
+        events=[
+            dict(
+                e,
+                severity=(
+                    "Critical"
+                    if e["reason"] in ("Critical density", "Signal lost")
+                    else "Warning"
+                ),
+            )
+            for e in sql(
+                "select * from events order by acknowledged,stamp desc limit 200"
+            )
+        ],
         sources=["Browser", *streams],
     )
 
@@ -140,6 +205,7 @@ async def read_frame(cap):
 
 
 async def camera(z):
+    down = False
     while True:
         cap = None
         try:
@@ -149,7 +215,7 @@ async def camera(z):
                 cv2.CAP_FFMPEG,
                 [
                     cv2.CAP_PROP_OPEN_TIMEOUT_MSEC,
-                    5000,
+                    15000,
                     cv2.CAP_PROP_READ_TIMEOUT_MSEC,
                     5000,
                 ],
@@ -161,13 +227,19 @@ async def camera(z):
                     break
                 img = cv2.resize(img, (800, int(800 * img.shape[0] / img.shape[1])))
                 items = await asyncio.to_thread(detect, img)
+                if z not in zones():
+                    return
                 record(z, img, tracker.update(items), tracker)
+                down = False
                 await asyncio.sleep(0.05)
         except Exception as exc:
             logging.warning("Stream %s failed (%s)", z["id"], type(exc).__name__)
         finally:
             if cap is not None:
                 cap.release()
+        if not down and z["id"] not in live:
+            event(z, "Stream unavailable")
+        down = True
         await asyncio.sleep(5)
 
 
@@ -176,7 +248,11 @@ async def lifespan(app):
     jobs = {}
 
     async def watch():
+        next_purge = 0
         while True:
+            if time.time() > next_purge:
+                await asyncio.to_thread(purge)
+                next_purge = time.time() + 3600
             for sid, (_, expiry) in list(sessions.items()):
                 if expiry < time.time():
                     sessions.pop(sid, None)
@@ -199,11 +275,17 @@ async def lifespan(app):
     task = asyncio.create_task(watch())
     yield
     task.cancel()
+    for upload in list(recordings.jobs.values()):
+        upload.cancel()
     for _, job in jobs.values():
         job.cancel()
 
 
 app = FastAPI(lifespan=lifespan)
+app.add_middleware(
+    TrustedHostMiddleware,
+    allowed_hosts=os.getenv("NEXUS_HOSTS", "localhost,127.0.0.1,testserver").split(","),
+)
 
 
 def origin(req):
@@ -219,6 +301,9 @@ async def guard(req: Request, call_next):
     res = await call_next(req)
     if req.url.path.startswith("/api"):
         res.headers["Cache-Control"] = "no-store"
+    res.headers["X-Content-Type-Options"] = "nosniff"
+    res.headers["X-Frame-Options"] = "DENY"
+    res.headers["Referrer-Policy"] = "no-referrer"
     return res
 
 
@@ -253,7 +338,14 @@ def digest(password, salt):
 
 
 @app.post("/api/auth")
-async def auth(c: Credentials, res: Response, register: bool = False):
+async def auth(c: Credentials, res: Response, req: Request, register: bool = False):
+    recent = attempts.setdefault(req.client.host, deque())
+    now = time.monotonic()
+    while recent and recent[0] < now - 60:
+        recent.popleft()
+    if len(recent) >= 15:
+        raise HTTPException(429, "Too many attempts. Retry in one minute.")
+    recent.append(now)
     rows = sql("select * from accounts where name=:n", n=c.name)
     if register:
         if rows:
@@ -278,6 +370,8 @@ async def auth(c: Credentials, res: Response, register: bool = False):
         role = rows[0]["role"]
     if role == "pending":
         raise HTTPException(403, "Account awaiting administrator approval")
+    recent.pop()
+    sessions.pop(req.cookies.get("sid"), None)
     sid = secrets.token_urlsafe()
     sessions[sid] = (c.name, time.time() + 28800)
     res.set_cookie(
@@ -312,9 +406,15 @@ async def role(name: str, role: str, u=Depends(admin)):
     if role not in ("admin", "operator", "pending") or name == u["name"]:
         raise HTTPException(400)
     sql("update accounts set role=:r where name=:n", n=name, r=role)
+    for sid, (owner, _) in list(sessions.items()):
+        if name == owner:
+            sessions.pop(sid, None)
 
 
 class Zone(BaseModel):
+    building: str = Field(default="Main", min_length=1, max_length=60)
+    floor: int = Field(default=0, ge=-20, le=300)
+    area: float = Field(default=100, gt=0, le=10000000)
     name: str = Field(min_length=1, max_length=60)
     warn: int = Field(ge=0)
     danger: int = Field(le=100000)
@@ -326,8 +426,10 @@ async def save(z: Zone, id: str = "", u=Depends(admin)):
     if z.danger <= z.warn or z.source not in ["Browser", *streams]:
         raise HTTPException(400, "Check thresholds and source")
     if id:
+        if not any(x["id"] == id for x in zones()):
+            raise HTTPException(404, "Camera not found")
         sql(
-            "update zones set name=:name,warn=:warn,danger=:danger,source=:source where id=:id",
+            "update zones set building=:building,floor=:floor,area=:area,name=:name,warn=:warn,danger=:danger,source=:source where id=:id",
             id=id,
             **z.model_dump(),
         )
@@ -335,7 +437,7 @@ async def save(z: Zone, id: str = "", u=Depends(admin)):
     else:
         id = secrets.token_hex(4)
         sql(
-            "insert into zones values (:id,:name,:warn,:danger,:source)",
+            "insert into zones(id,name,warn,danger,source,building,floor,area) values (:id,:name,:warn,:danger,:source,:building,:floor,:area)",
             id=id,
             **z.model_dump(),
         )
@@ -365,13 +467,23 @@ def report(days: int = 1, u=Depends(user)):
     if days not in [1, 7, 30]:
         raise HTTPException(400)
     data = sql(
-        """select zone,name,stamp,people,vehicles from samples
+        """select zone,name,stamp,people,vehicles,entries,exits from samples
     left join zones on zone=zones.id where stamp>=:start order by stamp""",
         start=int(time.time()) - days * 86400,
     )
     out = io.StringIO()
     writer = csv.writer(out)
-    writer.writerow(["camera", "zone", "utc", "people", "vehicles"])
+    writer.writerow(
+        [
+            "camera",
+            "zone",
+            "utc",
+            "people",
+            "vehicles",
+            "session_entries",
+            "session_exits",
+        ]
+    )
     for h in data:
         name = h["name"] or "(removed)"
         if name.lstrip().startswith(("=", "-", "+", "@")):
@@ -383,6 +495,8 @@ def report(days: int = 1, u=Depends(user)):
                 datetime.datetime.fromtimestamp(h["stamp"], datetime.UTC).isoformat(),
                 h["people"],
                 h["vehicles"],
+                h["entries"],
+                h["exits"],
             ]
         )
     return Response(
@@ -390,6 +504,54 @@ def report(days: int = 1, u=Depends(user)):
         media_type="text/csv",
         headers={"Content-Disposition": f"attachment; filename=nexus-{days}d.csv"},
     )
+
+
+@app.get("/api/history/{key}")
+def history(key: str, hours: int = 24, u=Depends(user)):
+    if hours not in (1, 24, 168):
+        raise HTTPException(400)
+    step = hours * 30
+    start = int(time.time()) - hours * 3600
+    z = next((z for z in zones() if z["id"] == key), None)
+    if not z:
+        raise HTTPException(404)
+    totals = {}
+    samples = 0
+    crowd = 0
+    buckets = {}
+    heat = [0] * 96
+    with db.connect() as conn:
+        for stamp, n, v, points in conn.execute(
+            text(
+                "select stamp,people,vehicles,points from samples where zone=:k and stamp>=:s order by stamp"
+            ),
+            dict(k=key, s=start),
+        ):
+            hour = stamp // 3600 * 3600
+            group = totals.setdefault(hour, [0, 0])
+            group[0] += n
+            group[1] += 1
+            samples += 1
+            crowd += n
+            t = stamp // step * step
+            row = buckets.setdefault(t, dict(stamp=t, people=0, vehicles=0))
+            row["people"] = max(row["people"], n)
+            row["vehicles"] = max(row["vehicles"], v)
+            for x, y in json.loads(points):
+                heat[min(7, int(y * 8)) * 12 + min(11, int(x * 12))] += 1
+    peak = max(totals, key=lambda h: totals[h][0] / totals[h][1], default=None)
+    return dict(
+        hist=list(buckets.values()),
+        heat=heat,
+        peakHour=peak,
+        utilization=round(100 * crowd / samples / z["danger"], 1) if samples else None,
+    )
+
+
+@app.get("/api/health")
+def health():
+    sql("select 1")
+    return {"ready": os.path.isfile("yolox_nano.onnx")}
 
 
 writers = set()
@@ -434,11 +596,17 @@ async def socket(ws: WebSocket, key: str):
         writers.discard(key)
         try:
             await ws.close()
-        except RuntimeError:
+        except (RuntimeError, WebSocketDisconnect, OSError):
             pass
 
 
+@app.get("/api/cameras")
+def cameras(u=Depends(user)):
+    return zones()
+
+
+recordings.install(app, user, zones, writers, read_frame, record, event, live)
 import assistant_api
 
-assistant_api.install(app, sql, snapshot, user, admin)
+assistant_api.install(app, sql, snapshot, user, admin, db)
 app.mount("/", StaticFiles(directory="out", html=True, check_dir=False))

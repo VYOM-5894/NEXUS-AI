@@ -1,0 +1,11 @@
+*
+!requirements.txt
+!setup_model.py
+!assistant_api.py
+!vision.py
+!server.py
+!out/
+!out/**
+
+!recordings.py
+!import_sqlite.py

@@ -1,40 +1,49 @@
 # NEXUS 3D
-Local digital twin and crowd monitoring prototype by Vyom Wadhwani.
+Local crowd intelligence and digital twin platform by Vyom Wadhwani.
 
-## Windows quick start
-Use Python 3.13 and Node 24+ with npm. Double-click Start-Nexus.cmd and open http://127.0.0.1:8000. On a fresh checkout the launcher installs packages, downloads the checksum-pinned YOLOX Nano ONNX model and builds the Next.js static export. Stop the foreground server with Ctrl+C. For a hidden instance, verify the listening process in Task Manager before ending it.
+## Installed Windows stack
+Start Docker Desktop and run **Start-Stack.cmd**. Open http://127.0.0.1:8000 and sign in with the existing account. The local project uses PostgreSQL, pgvector, YOLOX Nano, OpenCV, FastAPI, WebSockets, Three.js and a Next.js static export. Keep .env.localstack private. The original SQLite file is a separate fallback snapshot. Start-Nexus.cmd runs that edition without Docker on the same port. Never run both simultaneously.
 
-1. Choose Explore simulation for isolated, synthetic campus data. Exit to return to sign-in.
-2. Create the first account locally. It becomes admin. Subsequent users require approval in Settings.
-3. Add a location in Settings. Set high and critical limits to 1 and 2 for testing with three people. Default 100/200 limits are illustrative.
-4. Select Cameras and use Webcam or Open video. Choose a browser-compatible video and keep that view open. Leaving it stops browser capture. A separate tab can display the twin. Offline status follows ten seconds without frames.
-5. Review incidents in Alerts. Analytics exports recent samples or seven days of data. Ask the assistant which zone is busiest. Admins can paste procedure text in Settings, then ask about its keywords.
+![Simulation dashboard](docs/overview.png)
 
-## Implementation
-- vision.py runs OpenCV, YOLOX Nano and ONNX Runtime on CPU. Centroid matching maintains temporary IDs and estimates directional crossings of the horizontal image midpoint. Occlusion, camera motion and overlapping views affect accuracy. No face recognition.
-- server.py uses FastAPI, session cookies, WebSockets and SQLAlchemy. Run one worker. Browser frames travel as JPEGs. Latest frames are held in memory. Zone samples and point coordinates persist about every five seconds in nexus.db, alongside authentication records, documents and alerts. Removing a camera retains history. Manage file access and retention locally.
-- app/page.tsx and components/Monitor.tsx display live telemetry. components/Twin.tsx uses React Three Fiber and Three.js. Rooms are automatically arranged, with normalized image coordinates, not surveyed world positions. The scene caps each category at 500 markers per zone. Counts sum views. The trend extrapolates one minute from recent observations. Alerts include threshold transitions, large changes and lost feeds. The UI loads the latest 180 samples per zone and up to 200 incidents with open items first.
-- assistant_api.py routes questions to read-only data tools and retrieves text using word frequencies by default. Optional Ollama models on localhost port 11434 enable tool selection and document synthesis via NEXUS_LLM and semantic retrieval via NEXUS_EMBED. The embedding option requires PostgreSQL with pgvector and extension privileges. Reindex documents after changing models. Model answers require human verification.
+## Operator workflow
+- Select a building and floor. Settings lets admins add cameras and approve pending accounts. A fresh database grants admin to the first registration. Keep the initial setup local.
+- Under Cameras, Webcam and Open video process browser frames while the view stays open. Upload to server runs WebM or MP4 playback across tabs, up to 100 MiB. Temporary clips are deleted on normal completion or cancellation. For RTSP configure NEXUS_STREAMS with a JSON map of aliases to private URLs before starting the app.
+- Digital twin groups rooms by building and stacks floors schematically. Camera positions and marker coordinates are illustrative. Person counts sum views and may overlap. IDs are short-lived centroid matches. Crossings refer to the image midline. Movement alerts depend on sampling speed.
+- Analytics offers per-zone history, heatmaps, peak hour, utilization relative to critical threshold and CSV export. Counts are sampled every five seconds. The one-minute forecast extrapolates a two-minute trend after six observations. Thresholds and forecasts are estimates, unsuitable for safety decisions.
+- Ask for a daily brief, highest density or open alerts. In Settings, import a plain text or Markdown document and ask about its policy. Verify model output against the included excerpts. Without models the assistant uses direct queries and word matching.
+- Set NEXUS_RETENTION_DAYS to a positive integer to purge old alerts and samples hourly. Default 0 keeps all. Deleting a camera retains its history. Credentials, documents and backups need separate lifecycle management.
 
-## Configuration
-Set environment variables before restarting the server. Keep credentials outside Git.
-- NEXUS_STREAMS is a JSON map of camera aliases to RTSP URLs. For example in PowerShell, `$env:NEXUS_STREAMS='{"North":"rtsp://camera-host/path"}'`. Select the alias in Settings. Only the server opens configured URLs. These streams run independently of browser tabs.
-- DATABASE_URL accepts a SQLAlchemy URL such as postgresql+psycopg://user:password@localhost/nexus. Without it, local SQLite is used. For Docker Compose set NEXUS_DB_PASSWORD to a random URL-safe password and run `docker compose up --build` with port 8000 free. This creates a separate database. Docker and optional model services need independent validation.
-- Keep this prototype bound to loopback. Before any public use, add TLS, HTTPS=1, request throttling, hardened registration and bootstrap, retention controls, database migrations, load testing and deployment monitoring. Do not use uncalibrated counts for safety decisions.
+## Rebuild from a clean checkout
+Use Docker Compose v2. In PowerShell create a private configuration once, then run the following commands. Omit the AI variables and service for a smaller installation.
 
-## Development and checks
-Run from the project directory in PowerShell. Rebuild after UI changes. FastAPI serves out/ directly. Next dev alone only supports the simulation.
+~~~powershell
+if (!(Test-Path .env.localstack)) {
+  @("NEXUS_DB_PASSWORD=$([guid]::NewGuid().ToString('N'))","NEXUS_LLM=qwen2.5:0.5b","NEXUS_EMBED=all-minilm") | Set-Content -Encoding ascii .env.localstack
+}
+docker compose -p nexuslocal --env-file .env.localstack --profile ai up -d ai db
+docker exec nexuslocal-ai-1 ollama pull all-minilm
+docker exec nexuslocal-ai-1 ollama pull qwen2.5:0.5b
+docker compose -p nexuslocal --env-file .env.localstack up -d --build app
+~~~
 
-```powershell
-npm.cmd run lint
-npm.cmd run build
-.venv\Scripts\python setup_model.py --test
-.venv\Scripts\python test_pipeline.py
-.venv\Scripts\python -m pip install playwright
-.venv\Scripts\python -m playwright install chromium --only-shell
-.venv\Scripts\python browser_test.py
-```
+Use the final command after source edits. Dockerfile.prebuilt and compose.prebuilt.yaml provide an alternate build after npm run build. For one-time migration into empty PostgreSQL only, stop writers, back up SQLite and run import_sqlite.py with a read-only mounted source path inside the app container. It refuses nonempty targets. Never delete volumes during upgrades. Sessions expire on restart.
 
-Tests use temporary databases. The browser test creates a short WebM from the bus image. It checks registration, a camera, three people, a critical incident, assistant output, the WebGL canvas and mobile width. It does not benchmark motion tracking or physical devices.
+## Checks
+Use Python 3.13, Node 24+, npm ci and a virtual environment. Install requirements.txt and playwright, then run the commands below. Hosted CI is defined in .github/workflows/checks.yml.
 
-Model from [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0). Optional test image from [Ultralytics](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/assets/bus.jpg).
+~~~text
+npm run lint
+npm run build
+python setup_model.py --test
+python test_pipeline.py
+python test_analytics.py
+python -m playwright install chromium --only-shell
+python browser_test.py
+~~~
+
+stack_test.py and stack_browser_test.py target the isolated nexusverify Compose deployment on 8173 only. They require the test profile, an RTSP publisher on relay:8554/campus with the sample bus image, alias Lab, and a signal-loss event for the browser check. Run stack_test.py ai after enabling models. Test footage verifies integration and does not establish accuracy on real crowds.
+
+Keep the single worker bound to loopback. External hosting requires TLS, HTTPS=1, NEXUS_HOSTS, private database and model networks, access controls, backup and capacity testing. DATABASE_URL accepts PostgreSQL URLs. No cloud deployment is enabled.
+
+Model from [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0). Test image from [Ultralytics](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/assets/bus.jpg).

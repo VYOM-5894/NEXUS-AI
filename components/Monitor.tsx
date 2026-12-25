@@ -129,7 +129,23 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
       <h2>{z.name} · Video</h2>
       {z.source === "Browser" && (
         <div className="row">
-          {["Streaming", "Connecting"].includes(status) ? (
+          {z.recording ? (
+            <button
+              onClick={async () => {
+                try {
+                  const r = await fetch("/api/recording/" + z.id, {
+                    method: "DELETE",
+                  });
+                  if (!r.ok) throw Error("Stop failed");
+                  set("Recording stopped");
+                } catch (e) {
+                  set(String(e));
+                }
+              }}
+            >
+              Stop recording playback
+            </button>
+          ) : ["Streaming", "Connecting"].includes(status) ? (
             <button
               onClick={() => {
                 cleanup.current();
@@ -156,6 +172,30 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
                   }}
                 />
               </label>
+              <label className="button">
+                Upload to server
+                <input
+                  hidden
+                  type="file"
+                  accept="video/webm,video/mp4"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = "";
+                    if (!file) return;
+                    try {
+                      set("Uploading…");
+                      const r = await fetch("/api/recording/" + z.id, {
+                        method: "POST",
+                        body: file,
+                      });
+                      if (!r.ok) throw Error((await r.json()).detail);
+                      set("");
+                    } catch (e) {
+                      set(String(e));
+                    }
+                  }}
+                />
+              </label>
               <select value={fps} onChange={(e) => rate(+e.target.value)}>
                 {[1, 3, 5, 10, 15].map((n) => (
                   <option key={n} value={n}>
@@ -175,7 +215,8 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
       </small>
       <p>
         Keep this view open during browser capture. Frames are processed locally
-        by the server. Signal expires after 10 seconds.
+        by the server. Signal expires after 10 seconds. Server uploads (WebM/MP4
+        up to 100 MiB) continue across tabs and are removed after playback.
       </p>
     </section>
   );

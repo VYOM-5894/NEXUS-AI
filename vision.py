@@ -78,6 +78,7 @@ class Tracker:
             if dist < max(0.08, (b - y) * 0.55):
                 remaining.remove(key)
                 old = self.active[key][1]
+                item["motion"] = round(float(dist) / (1 + self.active[key][2]), 4)
                 if item["kind"] == "person":
                     self.entries += int(old.imag < 0.5 <= pos.imag)
                     self.exits += int(pos.imag < 0.5 <= old.imag)
