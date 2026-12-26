@@ -39,10 +39,13 @@ def body_detect(frame):
         (3, "motorbike"),
         (5, "bus"),
         (7, "truck"),
+        (67, "phone"),
     ]:
         score = p[:, 4] * p[:, 5 + cls]
         for i in np.asarray(
-            cv2.dnn.NMSBoxes(p[:, :4].tolist(), score.tolist(), 0.32, 0.45)
+            cv2.dnn.NMSBoxes(
+                p[:, :4].tolist(), score.tolist(), 0.20 if cls == 67 else 0.32, 0.45
+            )
         ).flatten():
             x, y, a, b = map(float, p[i, :4])
             if x >= 1 or y >= 1:
@@ -62,7 +65,12 @@ class Tracker:
         self.active = {}
         self.serial = self.entries = self.exits = 0
 
-    def update(self, items):
+        self.crowd = CrowdFilter()
+
+    def update(self, items, frame=None):
+        if frame is not None:
+            items = self.crowd.update(items, frame)
+
         remaining = set(self.active)
         for item in sorted(items, key=lambda d: -d["confidence"]):
             x, y, r, b = item["box"]
@@ -190,6 +198,8 @@ def same_head(first, second):
 
 def detect(frame):
     bodies = body_detect(frame)
+    phones = [d["box"] for d in bodies if d["kind"] == "phone"]
+    bodies = [d for d in bodies if d["kind"] != "phone"]
     if max(frame.shape[:2]) < 1000:
         return bodies
     heads = []
@@ -201,4 +211,157 @@ def detect(frame):
     # Avoid mixing head and body tracks for the same audience.
     if len(heads) < max(6, sum(d["kind"] == "person" for d in bodies)):
         return bodies
+    masks = phones + palm_boxes(frame)
+    for head in heads:
+        head["reject"] = reject_reason(head, frame, masks)
     return heads + [d for d in bodies if d["kind"] != "person"]
+
+
+@lru_cache
+def palm_model():
+    opt = ort.SessionOptions()
+    opt.intra_op_num_threads = 2
+    return ort.InferenceSession("palm.onnx", opt, providers=["CPUExecutionProvider"])
+
+
+def palm_boxes(frame):
+    h, w = frame.shape[:2]
+    size = min(h, w)
+    net = palm_model()
+    boxes = []
+    for x, y in [
+        (int(u), int(v))
+        for u in np.linspace(0, w - size, 3 if w > h else 1)
+        for v in np.linspace(0, h - size, 3 if h > w else 1)
+    ]:
+        img = cv2.resize(frame[y : y + size, x : x + size], (192, 192))
+        reg, logits = net.run(
+            None,
+            {net.get_inputs()[0].name: img[None, :, :, ::-1].astype(np.float32) / 255},
+        )
+        for i in np.flatnonzero(logits[0, :, 0] > 0.40):
+            cell, stride = (i // 2, 8) if i < 1152 else ((i - 1152) // 6, 16)
+            dx, dy, a, b = reg[0, i, :4]
+            cx = x + ((cell % (192 // stride) + 0.5) * stride + dx) * size / 192
+            cy = y + ((cell // (192 // stride) + 0.5) * stride + dy) * size / 192
+            r = a * size / 384
+            t = b * size / 384
+            boxes.append([(cx - r) / w, (cy - t) / h, (cx + r) / w, (cy + t) / h])
+    return boxes
+
+
+def reject_reason(head, frame, masks):
+    h, w = frame.shape[:2]
+    x, y, r, b = head["box"]
+    a = (r - x) * w
+    t = (b - y) * h
+    if min(a, t) < 7 or not 0.50 < a / t < 1.48:
+        return "shape"
+    for l, u, v, d in masks:
+        if (
+            l < (x + r) / 2 < v
+            and u < (y + b) / 2 < d
+            and (v - l) * (d - u) < 5 * (r - x) * (b - y)
+        ):
+            return "object"
+    # Reject high-contrast rectangular screens inside a proposed head.
+    if min(a, t) > 16:
+        roi = frame[int(y * h) : int(b * h), int(x * w) : int(r * w)]
+        gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
+        contours, _ = cv2.findContours(
+            cv2.threshold(gray, 160, 255, cv2.THRESH_BINARY)[1],
+            cv2.RETR_EXTERNAL,
+            cv2.CHAIN_APPROX_SIMPLE,
+        )
+        for c in contours:
+            area = cv2.contourArea(c)
+            if area < 0.20 * a * t:
+                continue
+            m, n = cv2.minAreaRect(c)[1]
+            if m * n and area / (m * n) > 0.84 and min(m, n) < 0.76 * max(m, n):
+                return "screen"
+    return ""
+
+
+class CrowdFilter:
+    """Spatial confirmation with a short, bounded occlusion hold."""
+
+    def __init__(self):
+        self.tracks = []
+        self.last = None
+        self.gray = None
+
+    def update(self, items, frame, now=None):
+        import time
+
+        if now is None:
+            now = time.monotonic()
+        gray = cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2GRAY)
+        if self.last is None or now - self.last > 2.5 or gray.std() < 3:
+            self.tracks = []
+        self.last = now
+        heads = [d for d in items if d.get("head")]
+        if not heads and not self.tracks:
+            return items
+        # Estimate common camera motion, ignoring isolated moving hands.
+        if self.gray is not None and self.tracks:
+            pts = cv2.goodFeaturesToTrack(self.gray, 100, 0.015, 6)
+            if pts is not None:
+                new, ok, err = cv2.calcOpticalFlowPyrLK(self.gray, gray, pts, None)
+                motion = (new - pts)[ok.ravel() == 1].reshape(-1, 2)
+                if len(motion) >= 10:
+                    dx, dy = np.median(motion, axis=0) / [320, 180]
+                    if abs(dx) + abs(dy) > 0.20:
+                        self.tracks = []
+                    for tr in self.tracks:
+                        x, y, r, b = tr[0]["box"]
+                        tr[0]["box"] = [x + dx, y + dy, r + dx, b + dy]
+        self.gray = gray
+        rejected = [d["box"] for d in heads if d.get("reject")]
+        candidates = [d for d in heads if not d.get("reject")]
+        matches = []
+        for i, d in enumerate(candidates):
+            x, y, r, b = d["box"]
+            for j, (old, _, _) in enumerate(self.tracks):
+                l, u, v, t = old["box"]
+                if min(b - y, t - u) < 0.44 * max(b - y, t - u):
+                    continue
+                dist = ((x + r - l - v) / (r - x + v - l)) ** 2 + (
+                    (y + b - u - t) / (b - y + t - u)
+                ) ** 2
+                if dist < 0.65:
+                    matches.append((dist, i, j))
+        linked = {}
+        used = set()
+        for _, i, j in sorted(matches):
+            if i not in linked and j not in used:
+                linked[i] = j
+                used.add(j)
+        tracks = []
+        for i, d in enumerate(candidates):
+            hits = self.tracks[linked[i]][1] + 1 if i in linked else 1
+            tracks.append([d.copy(), hits, now])
+        visible = [tr[0] for tr in tracks if tr[1] >= 2 or tr[0]["confidence"] >= 0.62]
+        for j, tr in enumerate(self.tracks):
+            old, hits, seen = tr
+            x, y, r, b = old["box"]
+            if (
+                j in used
+                or hits < 2
+                or now - seen > 1.55
+                or min(x, y) < 0
+                or max(r, b) > 1
+            ):
+                continue
+            if any(same_head(old["box"], box) for box in rejected):
+                continue
+            if any(same_head(old["box"], d["box"]) for d in candidates):
+                continue
+            if any(same_head(old["box"], d["box"]) for d in visible):
+                continue
+            tracks.append(tr)
+            visible.append(dict(old, held=True))
+        self.tracks = tracks
+        if not heads and not visible:
+            return items
+        return visible + [d for d in items if d["kind"] != "person"]

@@ -13,11 +13,16 @@ function overlay(
   ctx.strokeStyle = "#ffffff80";
   ctx.strokeRect(0, h / 2, w, 1);
   ctx.font = "bold 14px Arial";
-  items.forEach(({ box: [x, y, r, b], id, kind, confidence }) => {
+  items.forEach(({ box: [x, y, r, b], id, kind, confidence, held }) => {
     ctx.strokeStyle = ctx.fillStyle = kind === "person" ? "#4ce4bc" : "#ffbd66";
+    ctx.setLineDash(held ? [5, 4] : []);
     ctx.lineWidth = 2;
     ctx.strokeRect(x * w, y * h, (r - x) * w, (b - y) * h);
-    const label = kind + " #" + id + " " + Math.round(confidence * 100) + "%";
+    ctx.setLineDash([]);
+    if (items.length > 20 && kind === "person") return;
+    const label = held
+      ? "Tracking #" + id
+      : kind + " #" + id + " " + Math.round(confidence * 100) + "%";
     ctx.fillRect(
       x * w,
       Math.max(0, y * h - 20),
@@ -211,6 +216,9 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
           )}
           <small>{status}</small>
         </div>
+      )}
+      {z.items.some((d) => d.held) && (
+        <small>Dashed boxes show briefly occluded tracks.</small>
       )}
       <canvas className="feed" width="800" height="450" ref={canvas} />
       <small>

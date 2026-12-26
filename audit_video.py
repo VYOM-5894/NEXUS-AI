@@ -1,7 +1,7 @@
 """Sequential audit: detect twice per second and track every intervening frame."""
 
 import csv, sys, cv2, numpy as np
-from vision import detect, same_head
+from vision import detect, same_head, CrowdFilter
 from itertools import combinations
 
 
@@ -11,12 +11,26 @@ def audit(path, output):
     expected = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
     assert fps > 0 and expected
     cv2.setNumThreads(2)
+    stable = CrowdFilter()
     prev = None
     boxes = []
     interval = round(fps / 2)
     with open(output, "w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["frame", "seconds", "method", "people", "overlap_flags"])
+        writer.writerow(
+            [
+                "frame",
+                "seconds",
+                "method",
+                "people",
+                "overlap_flags",
+                "raw",
+                "object",
+                "shape",
+                "screen",
+                "held",
+            ]
+        )
         i = 0
         while True:
             ok, frame = cap.read()
@@ -26,7 +40,17 @@ def audit(path, output):
             refresh = i % interval == 0 or cv2.mean(cv2.absdiff(gray, prev))[0] > 42
             if refresh:
                 img = cv2.resize(frame, (1600, 900))
-                boxes = [d["box"] for d in detect(img) if d["kind"] == "person"]
+                items = detect(img)
+                filtered = stable.update(items, img, i / fps)
+                boxes = [d["box"] for d in filtered if d["kind"] == "person"]
+                stats = [
+                    sum(d["kind"] == "person" for d in items),
+                    *[
+                        sum(d.get("reject") == reason for d in items)
+                        for reason in ("object", "shape", "screen")
+                    ],
+                    sum(bool(d.get("held")) for d in filtered),
+                ]
                 flags = sum(same_head(a, b) for a, b in combinations(boxes, 2))
             elif boxes:
                 pts = np.float32(
@@ -57,6 +81,7 @@ def audit(path, output):
                     "detect" if refresh else "flow",
                     len(boxes),
                     flags,
+                    *(stats if refresh else [""] * 5),
                 ]
             )
             prev = gray

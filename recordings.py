@@ -34,7 +34,7 @@ def install(app, user, zones, writers, read_frame, record, event, live):
                 detections = await asyncio.to_thread(detect, img)
                 if z not in zones():
                     return
-                record(z, img, tracker.update(detections), tracker)
+                record(z, img, tracker.update(detections, img), tracker)
                 await asyncio.sleep(
                     max(0, start + index / fps - asyncio.get_running_loop().time())
                 )

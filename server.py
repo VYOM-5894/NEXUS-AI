@@ -232,7 +232,7 @@ async def camera(z):
                 items = await asyncio.to_thread(detect, img)
                 if z not in zones():
                     return
-                record(z, img, tracker.update(items), tracker)
+                record(z, img, tracker.update(items, img), tracker)
                 down = False
                 await asyncio.sleep(0.05)
         except Exception as exc:
@@ -591,7 +591,7 @@ async def socket(ws: WebSocket, key: str):
                 items = await asyncio.to_thread(detect, img)
                 if z not in zones() or not identity(ws):
                     break
-                record(z, img, tracker.update(items), tracker)
+                record(z, img, tracker.update(items, img), tracker)
                 await ws.send_json(items)
     except (WebSocketDisconnect, TimeoutError, OSError):
         pass

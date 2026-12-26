@@ -35,3 +35,16 @@ if not heads.exists():
     ):
         raise RuntimeError("Unexpected head detector checksum")
     heads.write_bytes(weights)
+
+palm = Path("palm.onnx")
+if not palm.exists():
+    weights = urlopen(
+        "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/palm_detection_mediapipe/palm_detection_mediapipe_2023feb.onnx",
+        timeout=120,
+    ).read()
+    if (
+        sha256(weights).hexdigest()
+        != "78ff51c38496b7fc8b8ebdb6cc8c1abb02fa6c38427c6848254cdaba57fcce7c"
+    ):
+        raise RuntimeError("Unexpected palm detector checksum")
+    palm.write_bytes(weights)

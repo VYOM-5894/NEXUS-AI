@@ -1,5 +1,6 @@
 export type Detection = {
   kind: string;
+  held?: boolean;
   confidence: number;
   box: number[];
   id: number;
