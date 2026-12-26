@@ -290,6 +290,7 @@ class CrowdFilter:
         self.tracks = []
         self.last = None
         self.gray = None
+        self.support = []
 
     def update(self, items, frame, now=None):
         import time
@@ -299,6 +300,7 @@ class CrowdFilter:
         gray = cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2GRAY)
         if self.last is None or now - self.last > 2.5 or gray.std() < 3:
             self.tracks = []
+            self.support.clear()
         self.last = now
         heads = [d for d in items if d.get("head")]
         if not heads and not self.tracks:
@@ -313,12 +315,24 @@ class CrowdFilter:
                     dx, dy = np.median(motion, axis=0) / [320, 180]
                     if abs(dx) + abs(dy) > 0.20:
                         self.tracks = []
+                        self.support.clear()
                     for tr in self.tracks:
                         x, y, r, b = tr[0]["box"]
                         tr[0]["box"] = [x + dx, y + dy, r + dx, b + dy]
         self.gray = gray
         rejected = [d["box"] for d in heads if d.get("reject")]
         candidates = [d for d in heads if not d.get("reject")]
+        # Limit occlusion estimates to counts supported by recent observations.
+        # Use half-second bins so rapid flashes don't dominate the history.
+        self.support = [p for p in self.support if now - p[0] <= 2.5]
+        if self.support and now - self.support[-1][0] < 0.45:
+            self.support[-1] = (
+                self.support[-1][0],
+                max(len(candidates), self.support[-1][1]),
+            )
+        else:
+            self.support.append((now, len(candidates)))
+        ceiling = round(float(np.percentile([p[1] for p in self.support], 70)))
         matches = []
         for i, d in enumerate(candidates):
             x, y, r, b = d["box"]
@@ -341,8 +355,16 @@ class CrowdFilter:
         for i, d in enumerate(candidates):
             hits = self.tracks[linked[i]][1] + 1 if i in linked else 1
             tracks.append([d.copy(), hits, now])
-        visible = [tr[0] for tr in tracks if tr[1] >= 2 or tr[0]["confidence"] >= 0.62]
-        for j, tr in enumerate(self.tracks):
+        visible = [tr[0] for tr in tracks if tr[1] >= 2 or tr[0]["confidence"] >= 0.52]
+        # Prefer recently matched tracks with stronger repeated evidence.
+        priority = sorted(
+            enumerate(self.tracks),
+            key=lambda it: (it[1][2], it[1][1], it[1][0]["confidence"]),
+            reverse=True,
+        )
+        for j, tr in priority:
+            if len(visible) >= ceiling:
+                break
             old, hits, seen = tr
             x, y, r, b = old["box"]
             if (
