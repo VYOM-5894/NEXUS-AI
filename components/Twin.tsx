@@ -18,16 +18,28 @@ function Navigation() {
 }
 function Markers({ z, car = false }: { z: Zone; car?: boolean }) {
   const mesh = useRef<InstancedMesh>(null);
-  const count = Math.min(500, car ? z.vehicles : z.people);
+  const count = Math.min(
+    500,
+    z.source === "Simulation"
+      ? car
+        ? z.vehicles
+        : z.people
+      : z.items.filter(
+          (d) => (d.kind === "person") !== car && d.floorPoint !== null,
+        ).length,
+  );
   useLayoutEffect(() => {
     const node = mesh.current!;
     const dummy = new Object3D();
-    const list = z.items.filter((d) => (d.kind === "person") !== car);
+    const list = z.items.filter(
+      (d) => (d.kind === "person") !== car && d.floorPoint !== null,
+    );
     for (let i = 0; i < count; i++) {
       const box = list[i]?.box;
       const x = box ? (box[0] + box[2]) / 2 : ((i + 1) * 0.618) % 1;
       const y = box ? box[3] : ((i + 1) * (car ? 0.373 : 0.2173)) % 1;
-      dummy.position.set((x - 0.5) * 5, 0.25, (y - 0.5) * 3.5);
+      const [px, py] = list[i]?.floorPoint ?? [x, y];
+      dummy.position.set((px - 0.5) * 5, 0.25, (py - 0.5) * 3.5);
       dummy.updateMatrix();
       node.setMatrixAt(i, dummy.matrix);
     }

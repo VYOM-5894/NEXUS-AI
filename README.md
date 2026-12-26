@@ -48,3 +48,28 @@ Keep the single worker bound to loopback. External hosting requires TLS, HTTPS=1
 
 Model from [YOLOX](https://github.com/Megvii-BaseDetection/YOLOX/releases/tag/0.1.1rc0). Test image from [Ultralytics](https://github.com/ultralytics/ultralytics/blob/main/ultralytics/assets/bus.jpg).
 
+## Release features and measured results
+
+```mermaid
+flowchart LR
+  A[Webcam / recording / RTSP] --> B[YOLOX + head and palm models]
+  B --> C[Temporal filter and ByteTrack]
+  C --> D[Occupancy / confidence / episodes]
+  A --> E[CSRNet Lite diagnostic]
+  D --> F[PostgreSQL and FastAPI]
+  E --> F
+  F --> G[3D twin / charts / PDF]
+  H[Ollama and pgvector] --> G
+```
+
+**Start locally.** Use Start-Stack.cmd for the existing Docker deployment. Start-Nexus.cmd is the separate SQLite CPU edition. Start-GPU.cmd creates an independent DirectML environment on Windows at port 8001 with its own SQLite database and no Ollama dependency. Create an account there. Never run multiple workers on one database. The GPU edition needs compatible Windows drivers. The public-facing demo remains disabled by choice. Use Explore simulation for a local demonstration.
+
+**Cameras.** Session cards show the peak, average per analyzed frame, frame count, threshold crossings into high occupancy and average confidence of current non-held person detections. Last session statistics persist after playback. ByteTrack assigns class-specific tracks, with pending detections shown separately. The filtered count uses 35% instantaneous count plus 65% recent median for larger crowds. The session counter and alerts use this estimate. The twin uses observed positions. CSRNet runs periodically on dense frames as an independent diagnostic. Its estimate is unreliable on this concert. It is never added to tracked detections. NEXUS_UPLOAD_MB controls the server limit (100 MiB by default). Use Open video for very large local files. Container and codec support depends on FFmpeg.
+
+**Calibration.** On a fixed feed choose Calibrate floor. Click far-left, far-right, near-right and near-left corners of a rectangular reference area and save. The homography maps that area to the room footprint. Check against measured ground points before relying on it. Recalibrate after zooming or moving the camera. Off-plane heads and camera tilt introduce error. This is not a survey-grade map. Use Analytics for standard or AI briefing PDFs with charts.
+
+**Evidence.** [Full audit](release-audit.csv) · [Visual checks](release-comparison.csv) · [Annotation strips and head points](concert-labels.txt). Across 17,782 decoded frames, 807 fresh inference passes used ByteTrack and the other frames used optical flow. Smoothed versus instantaneous counts had 12 versus 95 jumps of at least 20, but mean absolute error against 16 visual estimates was 11 versus 10.69. Eight additional frames were annotated manually in eight strips, including zero visible people during fireworks. Each annotation row contains frame number, strip counts and visible head centers in a 320×300 crop starting at (640,600) on the 1600×900 frame. One-to-one matches within 24 pixels gave 59 matches among 99 predictions and 75 reference points (59.6% precision and 78.7% recall). Occlusion and subjective ground truth limit this small single-video evaluation.
+
+**Reproduction.** Set NEXUS_ANNOTATIONS=.venv/newframes before running python audit_video.py VIDEO release-audit.csv on the same clip. Run python evaluate_release.py, python test_release.py and python test_crowd.py. Source footage and extracted frames stay local. bench_inference.py IMAGE CPUExecutionProvider DmlExecutionProvider compares five warm runs per model. A single concert frame on AMD Radeon returned 1.22 vs 2.64 FPS for detection and 0.39 vs 2.89 for CSRNet, under concurrent load. These are not sustained streaming rates.
+
+Density model [CSRNet Lite by Muhammad Asif Khan](https://huggingface.co/muasifk/CSRNet_lite), CC BY 4.0, used without weight changes. Tracking via [Supervision ByteTrack](https://github.com/roboflow/supervision). Review upstream licenses before redistribution.

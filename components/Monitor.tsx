@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import SessionMetrics from "./SessionMetrics";
 import { Zone, Detection, socket } from "@/types/live";
 
 function overlay(
@@ -20,9 +21,11 @@ function overlay(
     ctx.strokeRect(x * w, y * h, (r - x) * w, (b - y) * h);
     ctx.setLineDash([]);
     if (items.length > 20 && kind === "person") return;
-    const label = held
-      ? "Tracking #" + id
-      : kind + " #" + id + " " + Math.round(confidence * 100) + "%";
+    const label = !id
+      ? kind + " · pending"
+      : held
+        ? "Tracking #" + id
+        : kind + " #" + id + " " + Math.round(confidence * 100) + "%";
     ctx.fillRect(
       x * w,
       Math.max(0, y * h - 20),
@@ -34,7 +37,31 @@ function overlay(
   });
 }
 
-export default function Monitor({ zone: z }: { zone: Zone }) {
+export default function Monitor({
+  zone: z,
+  admin,
+}: {
+  zone: Zone;
+  admin: boolean;
+}) {
+  const [corners, mark] = useState<number[][] | null>(null);
+  const [notice, notify] = useState("");
+  async function save(points: number[][]) {
+    try {
+      const r = await fetch("/api/calibration/" + z.id, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ corners: points }),
+      });
+      if (!r.ok) throw Error((await r.json()).detail);
+      mark(null);
+      notify(points.length ? "Floor mapping saved" : "Floor mapping removed");
+    } catch (e) {
+      notify(String(e));
+    }
+  }
+  const marks = corners ?? z.corners ?? [];
+
   const canvas = useRef<HTMLCanvasElement>(null),
     cleanup = useRef<() => void>(() => {});
   const [status, set] = useState(""),
@@ -186,7 +213,7 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
                 <input
                   hidden
                   type="file"
-                  accept="video/webm,video/mp4"
+                  accept="video/webm,video/mp4,video/quicktime,.avi,.mkv"
                   onChange={async (e) => {
                     const file = e.target.files?.[0];
                     e.target.value = "";
@@ -220,15 +247,80 @@ export default function Monitor({ zone: z }: { zone: Zone }) {
       {z.items.some((d) => d.held) && (
         <small>Dashed boxes show briefly occluded tracks.</small>
       )}
-      <canvas className="feed" width="800" height="450" ref={canvas} />
+      <div className="calibrate">
+        <canvas
+          className="feed"
+          width="800"
+          height="450"
+          ref={canvas}
+          style={{ cursor: corners ? "crosshair" : "default" }}
+          onClick={(e) => {
+            if (!corners || corners.length >= 4) return;
+            const r = e.currentTarget.getBoundingClientRect();
+            mark([
+              ...corners,
+              [(e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height],
+            ]);
+          }}
+        />
+        {marks.map(([x, y], i) => (
+          <b key={i} style={{ left: x * 100 + "%", top: y * 100 + "%" }}>
+            {i + 1}
+          </b>
+        ))}
+      </div>
+      {admin && (
+        <>
+          <div className="row">
+            {corners ? (
+              <>
+                <button onClick={() => mark(null)}>Cancel</button>
+                <button onClick={() => mark([])}>Restart</button>
+                <button
+                  className="primary"
+                  disabled={corners.length !== 4}
+                  onClick={() => save(corners)}
+                >
+                  Save mapping
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  onClick={() => {
+                    mark([]);
+                    notify("");
+                  }}
+                >
+                  Calibrate floor
+                </button>
+                {marks.length > 0 && (
+                  <button onClick={() => save([])}>Remove mapping</button>
+                )}
+              </>
+            )}
+          </div>
+          {corners && (
+            <p>
+              On a fixed camera, click four ground points forming a rectangle.
+              Start at the far left, then far right, near right, near left.
+              These points map to the room corners. Head positions are
+              approximate.
+            </p>
+          )}
+          <small>{notice}</small>
+        </>
+      )}
+      <SessionMetrics zone={z} />
       <small>
         {z.entries} downward crossings · {z.exits} upward crossings ·{" "}
         {z.vehicles} vehicles
       </small>
       <p>
         Keep this view open during browser capture. Frames are processed locally
-        by the server. Signal expires after 10 seconds. Server uploads (WebM/MP4
-        up to 100 MiB) continue across tabs and are removed after playback.
+        by the server. Signal expires after 10 seconds. Server uploads (WebM,
+        MP4, MOV, AVI or MKV within the configured size limit) continue across
+        tabs and are removed after playback.
       </p>
     </section>
   );

@@ -20,9 +20,10 @@ jobs:
       - run: python -m pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium --only-shell
       - run: python setup_model.py --test
-      - run: python test_pipeline.py && python test_analytics.py && python browser_test.py
+      - run: python test_pipeline.py && python test_analytics.py && python test_crowd.py && python test_release.py && python browser_test.py
       - run: docker build -t nexus-local:verified .
       - uses: actions/upload-artifact@v4
         with:
           name: nexus-static
           path: out
+

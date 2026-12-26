@@ -676,3 +676,52 @@ article {
     border: 0;
   }
 }
+.calibrate {
+  position: relative;
+  margin: 12px 0;
+}
+.calibrate canvas {
+  display: block;
+}
+.calibrate b {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #f8fe78;
+  color: #062039;
+  border: 2px solid #081e31;
+  border-radius: 50%;
+  width: 25px;
+  height: 25px;
+  text-align: center;
+  pointer-events: none;
+}
+.session {
+  margin: 16px 0;
+  padding: 14px;
+  border-radius: 14px;
+  background: #edf5fa;
+}
+.session h3 {
+  margin: 14px 0 8px;
+  font-size: 14px;
+}
+.session progress {
+  width: 100%;
+  accent-color: #1885ae;
+}
+.numbers {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+}
+.numbers b {
+  font-size: 21px;
+  font-weight: 500;
+}
+.session details {
+  margin-top: 10px;
+}
+.session summary {
+  cursor: pointer;
+  color: #146490;
+}

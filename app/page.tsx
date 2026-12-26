@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { Zone, Data, demo, color, socket } from "@/types/live";
 import { Navigation, tabs } from "@/components/Navigation";
+import SessionMetrics from "@/components/SessionMetrics";
 import Monitor from "@/components/Monitor";
 const Twin = dynamic(() => import("@/components/Twin"), {
   ssr: false,
@@ -571,7 +572,7 @@ export default function Home() {
         {z && tab <= 2 && (
           <div className={"grid " + (tab === 1 ? "large" : "")}>
             {tab === 2 && !preview ? (
-              <Monitor key={z.id + z.source} zone={z} />
+              <Monitor admin={admin} key={z.id + z.source} zone={z} />
             ) : (
               <section>
                 <div className="row">
@@ -582,8 +583,10 @@ export default function Home() {
                 </div>
                 <Twin zones={zones} selected={z.id} pick={pick} />
                 <small>
-                  Schematic layout · Image coordinates · Up to 500 markers per
-                  class
+                  {z.corners?.length
+                    ? "Mapped floor · points outside hidden"
+                    : "Schematic layout · Image coordinates"}{" "}
+                  · Up to 500 markers per class
                 </small>
                 {tab === 2 && <p>Sign in to connect a real video source.</p>}
               </section>
@@ -620,6 +623,20 @@ export default function Home() {
                   Last 7 days ↓ CSV
                 </a>
               )}
+              {!preview && (
+                <>
+                  <a className="button" href="/api/report.pdf?days=7" download>
+                    Weekly PDF
+                  </a>
+                  <a
+                    className="button"
+                    href="/api/report.pdf?days=7&ai=true"
+                    download
+                  >
+                    AI briefing PDF
+                  </a>
+                </>
+              )}
               <button onClick={() => report(data)}>Recent samples ↓ CSV</button>
             </div>
             <div className="grid">
@@ -649,6 +666,7 @@ export default function Home() {
               </section>
               <section>
                 <h2>Zone profile</h2>
+                <SessionMetrics zone={z} />
                 {hours > 0 &&
                   archive?.key === key + "-" + hours &&
                   archive.peakHour != null && (
@@ -741,12 +759,10 @@ export default function Home() {
                         }
                       : await api("ask", {
                           q: question,
-                          history: messages
-                            .slice(-4)
-                            .map((m) => ({
-                              question: m.question,
-                              answer: m.answer.slice(0, 1600),
-                            })),
+                          history: messages.slice(-4).map((m) => ({
+                            question: m.question,
+                            answer: m.answer.slice(0, 1600),
+                          })),
                         });
                     reply((prev) => [...prev, { question, ...result }]);
                     form.reset();

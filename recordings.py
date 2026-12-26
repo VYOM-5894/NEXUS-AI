@@ -1,13 +1,13 @@
 """Short-lived, bounded video uploads for browser-independent playback."""
 
 import asyncio
-import tempfile
+import os, tempfile
 from pathlib import Path
 from fastapi import Request, Depends, HTTPException
 from vision import cv2, detect, Tracker
 
 jobs = {}
-limit = 100 * 1024 * 1024
+limit = int(os.getenv("NEXUS_UPLOAD_MB", "100")) * 1024 * 1024
 
 
 def install(app, user, zones, writers, read_frame, record, event, live):
@@ -25,16 +25,20 @@ def install(app, user, zones, writers, read_frame, record, event, live):
                 if not ok:
                     break
                 index += 1
-                if (index - 1) % max(1, round(fps / 5)):
+                if (index - 1) % max(
+                    1, round(fps / (2 if max(img.shape) > 1000 else 5))
+                ):
                     continue
                 if max(img.shape) > 1600:
                     img = cv2.resize(
                         img, None, fx=1600 / max(img.shape), fy=1600 / max(img.shape)
                     )
-                detections = await asyncio.to_thread(detect, img)
+                detections = await asyncio.to_thread(
+                    tracker.process, img, (index - 1) / fps
+                )
                 if z not in zones():
                     return
-                record(z, img, tracker.update(detections, img), tracker)
+                record(z, img, detections, tracker)
                 await asyncio.sleep(
                     max(0, start + index / fps - asyncio.get_running_loop().time())
                 )
@@ -70,12 +74,18 @@ def install(app, user, zones, writers, read_frame, record, event, live):
                 async for part in request.stream():
                     size += len(part)
                     if size > limit:
-                        raise HTTPException(413, "Maximum upload is 100 MiB")
+                        raise HTTPException(
+                            413, f"Maximum upload is {limit//1048576} MiB"
+                        )
                     f.write(part)
             with video.open("rb") as f:
                 head = f.read(12)
-            if not (head.startswith(bytes.fromhex("1a45dfa3")) or head[4:8] == b"ftyp"):
-                raise HTTPException(415, "Choose WebM or MP4")
+            if not (
+                head.startswith(bytes.fromhex("1a45dfa3"))
+                or head[4:8] == b"ftyp"
+                or (head[:4] == b"RIFF" and head[8:12] == b"AVI ")
+            ):
+                raise HTTPException(415, "Choose MP4, MOV, WebM, MKV or AVI")
             cap = await asyncio.to_thread(cv2.VideoCapture, str(video), cv2.CAP_FFMPEG)
             if not cap.isOpened() or max(cap.get(3), cap.get(4)) > 4096:
                 raise HTTPException(422, "Unsupported video")

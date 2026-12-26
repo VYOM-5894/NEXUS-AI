@@ -1,6 +1,7 @@
 export type Detection = {
   kind: string;
   held?: boolean;
+  floorPoint?: number[] | null;
   confidence: number;
   box: number[];
   id: number;
@@ -27,6 +28,16 @@ export type Zone = {
   forecast: number | null;
   stamp?: number;
   recording?: boolean;
+  observed?: number;
+  confidence?: number | null;
+  corners?: number[][];
+  session?: {
+    peak: number;
+    average: number;
+    episodes: number;
+    samples: number;
+  };
+  densityModel?: { estimate: number; heat: number[] };
 };
 export type Data = {
   zones: Zone[];

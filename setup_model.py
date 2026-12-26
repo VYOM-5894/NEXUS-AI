@@ -48,3 +48,16 @@ if not palm.exists():
     ):
         raise RuntimeError("Unexpected palm detector checksum")
     palm.write_bytes(weights)
+
+density = Path("density.onnx")
+if not density.exists():
+    weights = urlopen(
+        "https://huggingface.co/muasifk/CSRNet_lite/resolve/58be59cbf614a58bc83b4e06eb65dcfc99719cbb/CSRNet_lite.onnx",
+        timeout=180,
+    ).read()
+    if (
+        sha256(weights).hexdigest()
+        != "accca83ce1d9e669af2f0ece57b4c934caf6b650452e252adf7db270990f9be8"
+    ):
+        raise RuntimeError("Unexpected density model checksum")
+    density.write_bytes(weights)

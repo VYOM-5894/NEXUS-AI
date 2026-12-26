@@ -1,4 +1,4 @@
-"""Exercise the private PostgreSQL/RTSP stack in Chromium using stack_test's fixture account."""
+﻿"""Exercise the private PostgreSQL/RTSP stack in Chromium using stack_test's fixture account."""
 
 from pathlib import Path
 from playwright.sync_api import sync_playwright
@@ -26,7 +26,20 @@ with sync_playwright() as p:
     click("Reset view")
     click("Cameras")
     page.get_by_text("1 vehicles", exact=False).first.wait_for()
+    click("Calibrate floor")
+    canvas=page.locator("canvas.feed")
+    for x,y in [(0.1,0.1),(0.9,0.1),(0.9,0.9),(0.1,0.9)]:
+        b=canvas.bounding_box()
+        canvas.click(position={"x":x*b["width"],"y":y*b["height"]})
+    click("Save mapping")
+    page.get_by_text("Floor mapping saved").wait_for()
+    click("Remove mapping")
+    page.get_by_text("Floor mapping removed").wait_for()
     click("Analytics")
+    with page.expect_download(timeout=150000) as pdf:
+        page.get_by_text("AI briefing PDF",exact=True).click()
+    assert pdf.value.path().read_bytes().startswith(b"%PDF")
+    assert "High episodes" in page.locator("body").inner_text()
     page.get_by_label("History range").select_option("24")
     page.get_by_text("Highest hourly average", exact=False).wait_for()
     assert "Mean occupancy" in page.locator("body").inner_text()
@@ -51,3 +64,4 @@ with sync_playwright() as p:
     assert not errors, errors
     browser.close()
     print("Container browser test passed")
+

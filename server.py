@@ -1,4 +1,4 @@
-import recordings
+﻿import recordings, reports
 import logging, csv, io, datetime
 from collections import deque
 from sqlalchemy import inspect
@@ -51,7 +51,7 @@ retention = int(os.getenv("NEXUS_RETENTION_DAYS", "0"))
 
 def purge():
     if retention > 0:
-        for table in ("events", "samples"):
+        for table in ("events", "samples", "summaries"):
             sql(
                 f"delete from {table} where stamp<:t",
                 t=int(time.time()) - retention * 86400,
@@ -88,11 +88,18 @@ def record(z, frame, items, tracker):
     old = live.get(k, {})
     now = int(time.time())
     people = [d for d in items if d["kind"] == "person"]
-    n = len(people)
+    n = tracker.count if tracker.count is not None else len(people)
+    session = tracker.observe(n, z["warn"])
+    sql(
+        "insert into summaries(zone,stamp,payload) values(:k,:t,:p) on conflict(zone) do update set stamp=excluded.stamp,payload=excluded.payload",
+        k=k,
+        t=now,
+        p=json.dumps(session),
+    )
     state = level(z, n)
     if state != "Normal" and state != old.get("state"):
         event(z, state + " density")
-    if abs(n - old.get("people", n)) >= max(5, z["warn"] * 0.3):
+    if abs(len(people) - old.get("observed", len(people))) >= max(5, z["warn"] * 0.3):
         event(z, "Occupancy jump")
     last_motion = old.get("last_motion", 0)
     if sum(p.get("motion", 0) > 0.09 for p in people) >= 3 and now - last_motion > 30:
@@ -116,6 +123,10 @@ def record(z, frame, items, tracker):
         stamp=now,
         state=state,
         people=n,
+        observed=len(people),
+        confidence=tracker.confidence,
+        densityModel=tracker.estimate,
+        session=session,
         vehicles=len(items) - n,
         items=items,
         entries=tracker.entries,
@@ -129,6 +140,12 @@ def record(z, frame, items, tracker):
 def snapshot():
     now = int(time.time())
     data = []
+    spatial = {
+        r["zone"]: json.loads(r["corners"]) for r in sql("select * from spatial")
+    }
+    summaries = {
+        r["zone"]: json.loads(r["payload"]) for r in sql("select * from summaries")
+    }
     for z in zones():
         k = z["id"]
         row = live.get(k)
@@ -151,6 +168,9 @@ def snapshot():
                 people=0, vehicles=0, state="Offline", items=[], entries=0, exits=0
             )
         )
+        metrics["corners"] = spatial.get(k, [])
+        metrics["session"] = summaries.get(k)
+        metrics["items"] = reports.project(metrics["items"], metrics["corners"])
         forecast = None
         recent = [h for h in hist if now - h["stamp"] <= 120]
         if row and len(recent) >= 6:
@@ -229,10 +249,10 @@ async def camera(z):
                     img = cv2.resize(
                         img, None, fx=1600 / max(img.shape), fy=1600 / max(img.shape)
                     )
-                items = await asyncio.to_thread(detect, img)
+                items = await asyncio.to_thread(tracker.process, img)
                 if z not in zones():
                     return
-                record(z, img, tracker.update(items, img), tracker)
+                record(z, img, items, tracker)
                 down = False
                 await asyncio.sleep(0.05)
         except Exception as exc:
@@ -450,6 +470,8 @@ async def save(z: Zone, id: str = "", u=Depends(admin)):
 @app.delete("/api/zone")
 async def remove(id: str, u=Depends(admin)):
     sql("delete from zones where id=:id", id=id)
+    sql("delete from spatial where zone=:id", id=id)
+    sql("delete from summaries where zone=:id", id=id)
     live.pop(id, None)
 
 
@@ -554,7 +576,12 @@ def history(key: str, hours: int = 24, u=Depends(user)):
 @app.get("/api/health")
 def health():
     sql("select 1")
-    return {"ready": os.path.isfile("yolox_nano.onnx")}
+    return {
+        "ready": all(
+            os.path.isfile(p)
+            for p in ["yolox_nano.onnx", "head5.onnx", "palm.onnx", "density.onnx"]
+        )
+    }
 
 
 writers = set()
@@ -588,10 +615,10 @@ async def socket(ws: WebSocket, key: str):
                 img = cv2.imdecode(np.frombuffer(buf, np.uint8), cv2.IMREAD_COLOR)
                 if img is None or max(img.shape) > 1920:
                     break
-                items = await asyncio.to_thread(detect, img)
+                items = await asyncio.to_thread(tracker.process, img)
                 if z not in zones() or not identity(ws):
                     break
-                record(z, img, tracker.update(items, img), tracker)
+                record(z, img, items, tracker)
                 await ws.send_json(items)
     except (WebSocketDisconnect, TimeoutError, OSError):
         pass
@@ -608,6 +635,7 @@ def cameras(u=Depends(user)):
     return zones()
 
 
+reports.install(app, sql, user, admin)
 recordings.install(app, user, zones, writers, read_frame, record, event, live)
 import assistant_api
 

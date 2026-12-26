@@ -1,4 +1,4 @@
-from playwright.sync_api import sync_playwright
+﻿from playwright.sync_api import sync_playwright
 import threading, os, time, cv2, tempfile
 import uvicorn
 from pathlib import Path
@@ -102,7 +102,7 @@ with sync_playwright() as p:
         fill("floor", "2")
         click("Save camera")
         page.get_by_text("West · Floor 2", exact=True).wait_for()
-        page.locator("input[accept='video/webm,video/mp4']").set_input_files(clip)
+        page.locator("input[accept='video/webm,video/mp4,video/quicktime,.avi,.mkv']").set_input_files(clip)
         page.get_by_text("Stop recording playback", exact=True).wait_for()
         click("Overview")
         page.get_by_text("Critical", exact=True).first.wait_for()
@@ -124,3 +124,4 @@ with sync_playwright() as p:
         browser.close()
         server.should_exit = True
         db.dispose()
+

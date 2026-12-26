@@ -1,3 +1,5 @@
+import os, time, logging
+from collections import deque
 import cv2, numpy as np
 from functools import lru_cache
 import onnxruntime as ort
@@ -7,9 +9,7 @@ import onnxruntime as ort
 def model():
     opt = ort.SessionOptions()
     opt.intra_op_num_threads = 3
-    return ort.InferenceSession(
-        "yolox_nano.onnx", opt, providers=["CPUExecutionProvider"]
-    )
+    return ort.InferenceSession("yolox_nano.onnx", opt, providers=providers(opt))
 
 
 def body_detect(frame):
@@ -60,47 +60,130 @@ def body_detect(frame):
     return out
 
 
+def providers(options):
+    preferred = os.getenv("NEXUS_PROVIDER", "CPUExecutionProvider")
+    if preferred == "CPUExecutionProvider":
+        return [preferred]
+    if preferred not in ort.get_available_providers():
+        logging.warning("Requested provider unavailable: %s. Using CPU", preferred)
+        return ["CPUExecutionProvider"]
+    if preferred == "DmlExecutionProvider":
+        options.enable_mem_pattern = False
+        options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+    return [preferred, "CPUExecutionProvider"]
+
+
+@lru_cache
+def density_model():
+    opt = ort.SessionOptions()
+    opt.intra_op_num_threads = 3
+    return ort.InferenceSession("density.onnx", opt, providers=providers(opt))
+
+
+def estimate_density(image):
+    net = density_model()
+    rgb = cv2.resize(image, (1024, 768))[:, :, ::-1].astype(np.float32) / 255
+    rgb = (rgb - np.float32([0.485, 0.456, 0.406])) / np.float32([0.229, 0.224, 0.225])
+    field = net.run(None, {net.get_inputs()[0].name: rgb.transpose(2, 0, 1)[None]})[
+        0
+    ].squeeze()
+    heat = cv2.resize(np.maximum(field, 0), (12, 8), interpolation=cv2.INTER_AREA)
+    return dict(
+        estimate=max(0, int(round(float(field.sum())))),
+        heat=(heat / max(1e-8, float(heat.max())) * 100).astype(int).flatten().tolist(),
+    )
+
+
 class Tracker:
+    """ByteTrack identities per class, separate from stabilized occupancy."""
+
     def __init__(self):
-        self.active = {}
         self.serial = self.entries = self.exits = 0
-
         self.crowd = CrowdFilter()
+        self.engines = {}
+        self.active = {}
+        self.history = deque(maxlen=30)
+        self.estimate = None
+        self.density_due = 0
+        self.count = None
+        self.confidence = None
+        self.samples = self.total = self.peak = self.episodes = 0
+        self.high = False
 
-    def update(self, items, frame=None):
+    def process(self, img, now=None):
+        return self.update(detect(img), img, now)
+
+    def observe(self, n, warn):
+        self.samples += 1
+        self.total += n
+        self.peak = max(self.peak, n)
+        self.episodes += int(n > warn and not self.high)
+        self.high = n > warn
+        return dict(
+            samples=self.samples,
+            average=round(self.total / self.samples, 1),
+            peak=self.peak,
+            episodes=self.episodes,
+        )
+
+    def update(self, items, frame=None, now=None):
+        import supervision as sv
+
+        if now is None:
+            now = time.monotonic()
         if frame is not None:
-            items = self.crowd.update(items, frame)
-
-        remaining = set(self.active)
-        for item in sorted(items, key=lambda d: -d["confidence"]):
-            x, y, r, b = item["box"]
-            pos = complex((x + r) / 2, (y + b) / 2)
-            dist, key = min(
-                (
-                    (abs(pos - self.active[k][1]), k)
-                    for k in remaining
-                    if self.active[k][0] == item["kind"]
-                ),
-                default=(2, 0),
+            items = self.crowd.update(items, frame, now)
+        people = [d for d in items if d["kind"] == "person"]
+        n = len(people)
+        conf = [d["confidence"] for d in people if not d.get("held")]
+        self.confidence = round(100 * sum(conf) / len(conf), 1) if conf else None
+        while self.history and now - self.history[0][0] > 1.6:
+            self.history.popleft()
+        if not n:
+            self.history.clear()
+        self.history.append((now, n))
+        median = float(np.median([x[1] for x in self.history]))
+        self.count = round(0.35 * n + 0.65 * median) if max(n, median) >= 10 else n
+        if frame is not None and now >= self.density_due and n >= 15:
+            self.estimate = estimate_density(frame)
+            self.density_due = now + 5
+        elif n < 15:
+            self.estimate = None
+        for kind in {d["kind"] for d in items}.union(self.engines):
+            if kind not in self.engines:
+                self.engines[kind] = sv.ByteTrack(
+                    track_activation_threshold=0.24,
+                    minimum_matching_threshold=0.85,
+                    frame_rate=5,
+                )
+            group = [d for d in items if d["kind"] == kind]
+            boxes = np.float32([d["box"] for d in group]).reshape(-1, 4) * 1000
+            det = sv.Detections(
+                xyxy=boxes,
+                confidence=np.float32([d["confidence"] for d in group]),
+                data={"index": np.arange(len(group))},
             )
-            if dist < max(0.08, (b - y) * 0.55):
-                remaining.remove(key)
-                old = self.active[key][1]
-                item["motion"] = round(float(dist) / (1 + self.active[key][2]), 4)
-                if item["kind"] == "person":
-                    self.entries += int(old.imag < 0.5 <= pos.imag)
-                    self.exits += int(pos.imag < 0.5 <= old.imag)
-            else:
-                self.serial += 1
-                key = self.serial
-            self.active[key] = (item["kind"], pos, 0)
-            item["id"] = key
-        for k in remaining:
-            kind, pos, age = self.active[k]
-            if age >= 4:
-                del self.active[k]
-            else:
-                self.active[k] = (kind, pos, age + 1)
+            tracks = self.engines[kind].update_with_detections(det)
+            for d in group:
+                d["id"] = 0
+            for idx, external in zip(tracks.data.get("index", []), tracks.tracker_id):
+                d = group[idx]
+                key = (kind, int(external))
+                x, y, r, b = d["box"]
+                pos = complex((x + r) / 2, (y + b) / 2)
+                if key not in self.active:
+                    self.serial += 1
+                    self.active[key] = (self.serial, pos, now)
+                number, prev, last = self.active[key]
+                d["id"] = number
+                if not d.get("held"):
+                    if now - last <= 2:
+                        d["motion"] = round(abs(pos - prev), 4)
+                        if kind == "person":
+                            self.entries += int(prev.imag < 0.5 <= pos.imag)
+                            self.exits += int(pos.imag < 0.5 <= prev.imag)
+                    self.active[key] = (number, pos, now)
+        self.active = {k: v for k, v in self.active.items() if now - v[2] < 10}
         return items
 
 
@@ -108,7 +191,7 @@ class Tracker:
 def head_model():
     opt = ort.SessionOptions()
     opt.intra_op_num_threads = 3
-    return ort.InferenceSession("head5.onnx", opt, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession("head5.onnx", opt, providers=providers(opt))
 
 
 @lru_cache
@@ -221,7 +304,7 @@ def detect(frame):
 def palm_model():
     opt = ort.SessionOptions()
     opt.intra_op_num_threads = 2
-    return ort.InferenceSession("palm.onnx", opt, providers=["CPUExecutionProvider"])
+    return ort.InferenceSession("palm.onnx", opt, providers=providers(opt))
 
 
 def palm_boxes(frame):
