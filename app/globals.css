@@ -1,5 +1,5 @@
 @import "tailwindcss/utilities" source(none);
-@source "../components/Navigation.tsx";
+@source "../components/Navigation.jsx";
 * {
   box-sizing: border-box;
 }

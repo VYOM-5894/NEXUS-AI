@@ -1,5 +1,4 @@
-﻿import { Zone } from "@/types/live";
-export default function SessionMetrics({ zone: z }: { zone: Zone }) {
+export default function SessionMetrics({ zone: z }) {
   const s = z.session;
   return (
     <div className="session">

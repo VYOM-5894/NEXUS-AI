@@ -1,15 +1,4 @@
-type StatCardProps = {
-  title: string;
-  value: string | number;
-  unit?: string;
-};
-
-
-export default function StatCard({
-  title,
-  value,
-  unit,
-}: StatCardProps) {
+export default function StatCard({ title, value, unit }) {
   return (
     <div
       style={{

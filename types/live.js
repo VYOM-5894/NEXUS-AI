@@ -1,64 +1,10 @@
-export type Detection = {
-  kind: string;
-  held?: boolean;
-  floorPoint?: number[] | null;
-  confidence: number;
-  box: number[];
-  id: number;
-};
-export type Zone = {
-  id: string;
-  name: string;
-  source: string;
-  building: string;
-  floor: number;
-  area: number;
-  density: number | null;
-  projected: string | null;
-  warn: number;
-  danger: number;
-  state: string;
-  people: number;
-  vehicles: number;
-  items: Detection[];
-  heat: number[];
-  hist: { people: number; vehicles: number; stamp: number }[];
-  entries: number;
-  exits: number;
-  forecast: number | null;
-  stamp?: number;
-  recording?: boolean;
-  observed?: number;
-  confidence?: number | null;
-  corners?: number[][];
-  session?: {
-    peak: number;
-    average: number;
-    episodes: number;
-    samples: number;
-  };
-  densityModel?: { estimate: number; heat: number[] };
-};
-export type Data = {
-  zones: Zone[];
-  events: {
-    name: string;
-    reason: string;
-    id: string;
-    stamp: number;
-    acknowledged: number;
-    zone: string;
-    severity: string;
-  }[];
-  sources: string[];
-};
-export const color: Record<string, string> = {
+export const color = {
   Normal: "#4ce4bc",
   High: "#ffbd66",
   Critical: "#ff737c",
   Offline: "#7b8da6",
 };
-export const socket = (key: string) =>
+export const socket = (key) =>
   new WebSocket(
     (location.protocol === "https:" ? "wss" : "ws") +
       "://" +
@@ -66,7 +12,7 @@ export const socket = (key: string) =>
       "/ws/" +
       key,
   );
-export function demo(now: number): Data {
+export function demo(now) {
   const zones = ["Main Gate", "Parking", "Food Court", "Parking Exit"].map(
     (name, i) => {
       const base = [147, 83, 211, 119][i],

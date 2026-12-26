@@ -1,5 +1,5 @@
 "use client";
-import { useState, useEffect, FormEvent } from "react";
+import { useState, useEffect } from "react";
 import dynamic from "next/dynamic";
 import {
   Box,
@@ -9,7 +9,7 @@ import {
   Activity,
   LogOut,
 } from "lucide-react";
-import { Zone, Data, demo, color, socket } from "@/types/live";
+import { demo, color, socket } from "@/types/live";
 import { Navigation, tabs } from "@/components/Navigation";
 import SessionMetrics from "@/components/SessionMetrics";
 import Monitor from "@/components/Monitor";
@@ -17,13 +17,8 @@ const Twin = dynamic(() => import("@/components/Twin"), {
   ssr: false,
   loading: () => <div className="twin">Loading scene…</div>,
 });
-type User = { name: string; role: string };
-const empty: Data = { zones: [], events: [], sources: ["Browser"] };
-async function api(
-  path: string,
-  body?: unknown,
-  method = body ? "POST" : "GET",
-) {
+const empty = { zones: [], events: [], sources: ["Browser"] };
+async function api(path, body, method = body ? "POST" : "GET") {
   const res = await fetch("/api/" + path, {
     method,
     headers: { "Content-Type": "application/json" },
@@ -41,7 +36,7 @@ async function api(
   }
   return res.json();
 }
-function Chart({ z }: { z: Zone }) {
+function Chart({ z }) {
   const a = z.hist.map((h) => h.people),
     max = Math.max(1, ...a);
   const pts = a
@@ -93,7 +88,7 @@ function Chart({ z }: { z: Zone }) {
               {new Date(z.hist[0].stamp * 1000).toLocaleTimeString()}
             </small>
             <small>
-              {new Date(z.hist.at(-1)!.stamp * 1000).toLocaleTimeString()}
+              {new Date(z.hist.at(-1).stamp * 1000).toLocaleTimeString()}
             </small>
           </div>
         </>
@@ -103,7 +98,7 @@ function Chart({ z }: { z: Zone }) {
     </section>
   );
 }
-function report(data: Data) {
+function report(data) {
   const rows = data.zones.flatMap((z) =>
     z.hist.map((h) =>
       [
@@ -126,30 +121,22 @@ function report(data: Data) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 export default function Home() {
-  const [user, setUser] = useState<User | null>(null),
+  const [user, setUser] = useState(null),
     [preview, show] = useState(false),
     [register, signup] = useState(false),
     [tab, go] = useState(0),
     [id, pick] = useState(""),
-    [data, update] = useState<Data>(empty),
+    [data, update] = useState(empty),
     [error, warn] = useState(""),
     [online, link] = useState(false),
-    [users, list] = useState<User[]>([]),
-    [messages, reply] = useState<
-      { question: string; answer: string; tool: string }[]
-    >([]),
+    [users, list] = useState([]),
+    [messages, reply] = useState([]),
     [busy, setBusy] = useState(false),
     [building, setBuilding] = useState(""),
     [floor, setFloor] = useState(""),
     [hours, period] = useState(0),
-    [archive, loadArchive] = useState<{
-      key: string;
-      peakHour: number | null;
-      utilization: number | null;
-      heat: number[];
-      hist: Zone["hist"];
-    } | null>(null),
-    [editing, edit] = useState<Zone | null>(null);
+    [archive, loadArchive] = useState(null),
+    [editing, edit] = useState(null);
   useEffect(() => {
     api("me")
       .then(setUser)
@@ -165,7 +152,7 @@ export default function Home() {
     if (!user) return;
     let quit = false,
       t = 0,
-      ws: WebSocket;
+      ws;
     function connect() {
       ws = socket("state");
       ws.onmessage = (e) => {
@@ -212,7 +199,7 @@ export default function Home() {
         .then(list)
         .catch((e) => warn(e.message));
   }, [admin, tab]);
-  async function act(fn: () => Promise<void>) {
+  async function act(fn) {
     warn("");
     try {
       await fn();
@@ -357,7 +344,7 @@ export default function Home() {
     : archive?.key === key + "-" + hours
       ? { ...z, ...archive }
       : { ...z, hist: [], heat: Array(96).fill(0) };
-  function save(e: FormEvent<HTMLFormElement>) {
+  function save(e) {
     e.preventDefault();
     const form = e.currentTarget,
       v = Object.fromEntries(new FormData(form));
@@ -541,14 +528,12 @@ export default function Home() {
         )}
         {tab === 0 && (
           <div className="stats">
-            {(
-              [
-                ["People detected", active.length ? total : "—", Users],
-                ["Busiest zone", top?.name ?? "—", Activity],
-                ["Online cameras", active.length + " / " + zones.length, Video],
-                ["Open alerts", alerts.length, TriangleAlert],
-              ] as const
-            ).map(([label, value, Icon]) => (
+            {[
+              ["People detected", active.length ? total : "—", Users],
+              ["Busiest zone", top?.name ?? "—", Activity],
+              ["Online cameras", active.length + " / " + zones.length, Video],
+              ["Open alerts", alerts.length, TriangleAlert],
+            ].map(([label, value, Icon]) => (
               <section key={String(label)}>
                 <Icon size={19} />
                 <small>{String(label)}</small>
@@ -793,9 +778,8 @@ export default function Home() {
                   key={t}
                   disabled={busy}
                   onClick={() => {
-                    const form =
-                      document.querySelector<HTMLFormElement>("#ask")!;
-                    form.querySelector("input")!.value = t;
+                    const form = document.querySelector("#ask");
+                    form.querySelector("input").value = t;
                     form.requestSubmit();
                   }}
                 >
@@ -953,11 +937,8 @@ export default function Home() {
                           const text = await f.text();
                           if (text.length > 30000)
                             throw Error("Maximum 30,000 characters");
-                          form.querySelector("textarea")!.value = text;
-                          const title =
-                            form.querySelector<HTMLInputElement>(
-                              "input[name=title]",
-                            )!;
+                          form.querySelector("textarea").value = text;
+                          const title = form.querySelector("input[name=title]");
                           if (!title.value) title.value = f.name;
                         });
                     }}

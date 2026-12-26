@@ -25,18 +25,7 @@ const icons = [
   Sparkles,
   Settings,
 ];
-
-export function Navigation({
-  tab,
-  navigate,
-  admin,
-  open,
-}: {
-  tab: number;
-  navigate: (i: number) => void;
-  admin: boolean;
-  open: number;
-}) {
+export function Navigation({ tab, navigate, admin, open }) {
   return (
     <nav aria-label="Primary" className="overscroll-contain">
       {tabs.map((t, i) => {

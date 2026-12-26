@@ -2,9 +2,8 @@
 import { Canvas, useThree, useFrame } from "@react-three/fiber";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { InstancedMesh, Object3D } from "three";
-import { Zone, color } from "@/types/live";
-
+import { Object3D } from "three";
+import { color } from "@/types/live";
 function Navigation() {
   const { camera, gl } = useThree();
   useEffect(() => {
@@ -16,8 +15,8 @@ function Navigation() {
   }, [camera, gl]);
   return null;
 }
-function Markers({ z, car = false }: { z: Zone; car?: boolean }) {
-  const mesh = useRef<InstancedMesh>(null);
+function Markers({ z, car = false }) {
+  const mesh = useRef(null);
   const count = Math.min(
     500,
     z.source === "Simulation"
@@ -29,7 +28,7 @@ function Markers({ z, car = false }: { z: Zone; car?: boolean }) {
         ).length,
   );
   useLayoutEffect(() => {
-    const node = mesh.current!;
+    const node = mesh.current;
     const dummy = new Object3D();
     const list = z.items.filter(
       (d) => (d.kind === "person") !== car && d.floorPoint !== null,
@@ -64,8 +63,8 @@ function Markers({ z, car = false }: { z: Zone; car?: boolean }) {
     </instancedMesh>
   );
 }
-function Pin({ active }: { active: boolean }) {
-  const pin = useRef<Object3D>(null);
+function Pin({ active }) {
+  const pin = useRef(null);
   useFrame(({ clock }) => {
     if (pin.current)
       pin.current.position.y = active
@@ -81,15 +80,7 @@ function Pin({ active }: { active: boolean }) {
     </group>
   );
 }
-export default function Twin({
-  zones,
-  selected,
-  pick,
-}: {
-  zones: Zone[];
-  selected: string;
-  pick: (x: string) => void;
-}) {
+export default function Twin({ zones, selected, pick }) {
   const [reset, set] = useState(0);
   const buildings = Array.from(new Set(zones.map((z) => z.building)));
   const layout = buildings.map((name) => {

@@ -1,15 +1,9 @@
-import { Camera } from "../types/camera";
-
-type CameraListProps = {
-  cameras: Camera[];
-};
-
-export default function CameraList({
-  cameras,
-}: CameraListProps) {
+export default function HighCrowdCameras({ cameras }) {
   return (
     <section style={{ padding: "20px" }}>
-      <h2>All Cameras</h2>
+      <h2>High Crowd Cameras</h2>
+
+      <p>Number of high-crowd cameras: {cameras.length}</p>
 
       {cameras.map((camera) => (
         <p key={camera.id}>

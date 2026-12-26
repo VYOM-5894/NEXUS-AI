@@ -1,4 +1,6 @@
 # NEXUS 3D
+Built with Python (FastAPI, OpenCV), JavaScript (React, Next.js, Three.js) and CSS.
+
 Track crowds from video, explore occupancy in a 3D digital twin and generate AI-assisted reports locally. Built by Vyom Wadhwani.
 
 ![NEXUS 3D dashboard in simulation mode](docs/overview.png)

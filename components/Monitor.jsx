@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import SessionMetrics from "./SessionMetrics";
-import { Zone, Detection, socket } from "@/types/live";
-
-function overlay(
-  canvas: HTMLCanvasElement,
-  source: CanvasImageSource,
-  items: Detection[],
-) {
-  const ctx = canvas.getContext("2d")!,
+import { socket } from "@/types/live";
+function overlay(canvas, source, items) {
+  const ctx = canvas.getContext("2d"),
     w = canvas.width,
     h = canvas.height;
   ctx.drawImage(source, 0, 0, w, h);
@@ -36,17 +31,10 @@ function overlay(
     ctx.fillText(label, x * w + 4, Math.max(15, y * h - 5));
   });
 }
-
-export default function Monitor({
-  zone: z,
-  admin,
-}: {
-  zone: Zone;
-  admin: boolean;
-}) {
-  const [corners, mark] = useState<number[][] | null>(null);
+export default function Monitor({ zone: z, admin }) {
+  const [corners, mark] = useState(null);
   const [notice, notify] = useState("");
-  async function save(points: number[][]) {
+  async function save(points) {
     try {
       const r = await fetch("/api/calibration/" + z.id, {
         method: "POST",
@@ -61,9 +49,8 @@ export default function Monitor({
     }
   }
   const marks = corners ?? z.corners ?? [];
-
-  const canvas = useRef<HTMLCanvasElement>(null),
-    cleanup = useRef<() => void>(() => {});
+  const canvas = useRef(null),
+    cleanup = useRef(() => {});
   const [status, set] = useState(""),
     [fps, rate] = useState(5);
   useEffect(() => () => cleanup.current(), []);
@@ -82,7 +69,7 @@ export default function Monitor({
       img.onload = null;
     };
   }, [z, status]);
-  async function start(file?: File) {
+  async function start(file) {
     cleanup.current();
     const video = document.createElement("video"),
       raw = document.createElement("canvas");
@@ -90,8 +77,8 @@ export default function Monitor({
     video.muted = true;
     let cancelled = false,
       timer = 0,
-      ws: WebSocket | undefined,
-      stream: MediaStream | undefined;
+      ws,
+      stream;
     const stop = () => {
       cancelled = true;
       clearTimeout(timer);
@@ -114,7 +101,7 @@ export default function Monitor({
       }
       await video.play();
       if (cancelled) return;
-      const el = canvas.current!;
+      const el = canvas.current;
       el.width = raw.width = Math.round(
         video.videoWidth *
           Math.min(1, 1600 / Math.max(video.videoWidth, video.videoHeight)),
@@ -122,11 +109,10 @@ export default function Monitor({
       el.height = raw.height = Math.round(
         (raw.width * video.videoHeight) / video.videoWidth,
       );
-
       ws = socket(z.id);
       function send() {
         if (cancelled) return;
-        raw.getContext("2d")!.drawImage(video, 0, 0, raw.width, raw.height);
+        raw.getContext("2d").drawImage(video, 0, 0, raw.width, raw.height);
         raw.toBlob(
           (blob) => {
             if (blob && ws?.readyState === 1) ws.send(blob);
