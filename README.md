@@ -1,10 +1,18 @@
 # NEXUS 3D
-Local crowd intelligence and digital twin platform by Vyom Wadhwani.
+Track crowds from video, explore occupancy in a 3D digital twin and generate AI-assisted reports locally. Built by Vyom Wadhwani.
+
+![NEXUS 3D dashboard in simulation mode](docs/overview.png)
+
+## Demo
+
+Open the dashboard in simulation mode to explore a floor without a camera. For recorded footage, choose **Open video** and select a local clip. The count estimates people visible at a given moment, not unique visitors across the recording.
+
+**Concert benchmark** · 17,782 frames processed over 4m 56s. The stabilized count peaked at 107. Jumps of 20 or more fell from 95 to 12, while mean absolute error rose from 10.69 to 11 people across 16 visual estimates.
+
+[View the concert report](concert-report.pdf) · [Compare manual estimates](release-comparison.csv) · [Inspect frame results](release-audit.csv) · [Set up from source](#rebuild-from-a-clean-checkout)
 
 ## Installed Windows stack
 Start Docker Desktop and run **Start-Stack.cmd**. Open http://127.0.0.1:8000 and sign in with the existing account. The local project uses PostgreSQL, pgvector, YOLOX Nano, OpenCV, FastAPI, WebSockets, Three.js and a Next.js static export. Keep .env.localstack private. The original SQLite file is a separate fallback snapshot. Start-Nexus.cmd runs that edition without Docker on the same port. Never run both simultaneously.
-
-![Simulation dashboard](docs/overview.png)
 
 ## Operator workflow
 - Select a building and floor. Settings lets admins add cameras and approve pending accounts. A fresh database grants admin to the first registration. Keep the initial setup local.
